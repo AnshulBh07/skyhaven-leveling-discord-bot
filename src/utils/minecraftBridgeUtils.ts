@@ -153,7 +153,9 @@ export interface ParsedMinecraftAchievement {
 
 export interface BridgeMessageLike {
 	id?: string;
+	guildId?: string | null;
 	guild?: { id: string } | null;
+	channelId?: string | null;
 	channel?: { id: string } | null;
 	author: { id: string; bot?: boolean; username?: string };
 	webhookId?: string | null;
@@ -164,6 +166,42 @@ export interface BridgeMessageLike {
 		description?: string | null;
 	}>;
 }
+
+const getMessageGuildId = (message: BridgeMessageLike): string | null => {
+	const direct =
+		typeof message.guildId === "string" ? message.guildId.trim() : "";
+	const nested =
+		typeof message.guild?.id === "string" ? message.guild.id.trim() : "";
+	if (direct && nested && direct !== nested) {
+		return null;
+	}
+	return direct || nested || null;
+};
+
+const getMessageChannelId = (message: BridgeMessageLike): string | null => {
+	const direct =
+		typeof message.channelId === "string" ? message.channelId.trim() : "";
+	const nested =
+		typeof message.channel?.id === "string" ? message.channel.id.trim() : "";
+	if (direct && nested && direct !== nested) {
+		return null;
+	}
+	return direct || nested || null;
+};
+
+const isReservedSharedWebhookName = (
+	raw: string | null | undefined,
+	botUsername?: string,
+): boolean => {
+	if (typeof raw !== "string") return false;
+	const cleaned = stripDiscordMarkdown(raw).trim().toLowerCase();
+	if (!cleaned.length) return false;
+	if (cleaned === "seraphina") return false;
+	if (botUsername && cleaned === botUsername.trim().toLowerCase()) {
+		return false;
+	}
+	return RESERVED_BRIDGE_NAMES.has(cleaned);
+};
 
 export const stripDiscordMarkdown = (raw: string): string => {
 	return raw
@@ -294,8 +332,8 @@ export const parseMinecraftAchievement = (
 		const trimmed = rawCandidate.trim();
 		if (!trimmed.length) continue;
 
-		// Never treat s!/t! commands or relayed player chat as an achievement
-		if (/^(?:s!|t!)/i.test(trimmed)) continue;
+		// Never treat s!/t!/tl! commands or relayed player chat as an achievement
+		if (/^(?:s!|t!|tl!)/i.test(trimmed)) continue;
 		if (RELAYED_ANGLE_CHAT_REGEX.test(trimmed)) continue;
 		if (parseRelayedPlayerChat(trimmed, botUsername)) continue;
 
@@ -329,42 +367,71 @@ export const parseMinecraftAchievement = (
 	return null;
 };
 
-interface AuthorizedMinecraftPlayerMessage {
+export interface AuthorizedMinecraftPlayerMessage {
 	playerName: string;
 	normalizedPlayerName: string;
 	messageText: string;
 	sourceType: "webhook" | "bridge_bot";
 }
 
-const resolveAuthorizedMinecraftPlayerMessage = (
+export const isConfiguredMinecraftWebhookMessage = (
+	message: BridgeMessageLike,
+	mcConfig: IMinecraftConfig | null | undefined,
+	configuredGuildId?: string,
+	botUserId?: string,
+): boolean => {
+	if (!mcConfig || !mcConfig.enabled) return false;
+
+	const guildId = getMessageGuildId(message);
+	const channelId = getMessageChannelId(message);
+	if (!guildId || !channelId) return false;
+
+	const expectedGuildId =
+		typeof configuredGuildId === "string" ? configuredGuildId.trim() : "";
+	if (expectedGuildId && guildId !== expectedGuildId) {
+		return false;
+	}
+
+	const configuredChannelId =
+		typeof mcConfig.channelID === "string" ? mcConfig.channelID.trim() : "";
+	if (!configuredChannelId || channelId !== configuredChannelId) {
+		return false;
+	}
+
+	const configuredWebhookId =
+		typeof mcConfig.webhookID === "string" ? mcConfig.webhookID.trim() : "";
+	const msgWebhookId =
+		typeof message.webhookId === "string" ? message.webhookId.trim() : "";
+	if (
+		!configuredWebhookId ||
+		!msgWebhookId ||
+		msgWebhookId !== configuredWebhookId
+	) {
+		return false;
+	}
+
+	if (botUserId && message.author.id === botUserId) {
+		return false;
+	}
+
+	return true;
+};
+
+export const resolveConfiguredMinecraftWebhookMessage = (
 	message: BridgeMessageLike,
 	mcConfig: IMinecraftConfig | null | undefined,
 	botUserId?: string,
 	botUsername?: string,
+	configuredGuildId?: string,
 ): AuthorizedMinecraftPlayerMessage | null => {
-	if (!mcConfig || !mcConfig.enabled) return null;
-	if (!message.guild?.id || !message.channel?.id) return null;
-	if (!mcConfig.channelID || message.channel.id !== mcConfig.channelID) {
-		return null;
-	}
-	if (botUserId && message.author.id === botUserId) {
-		return null;
-	}
-
-	const isConfiguredWebhook = Boolean(
-		message.webhookId &&
-			mcConfig.webhookID &&
-			message.webhookId === mcConfig.webhookID,
-	);
-
-	const isConfiguredBridgeBot = Boolean(
-		!message.webhookId &&
-			message.author.bot &&
-			mcConfig.bridgeBotID &&
-			message.author.id === mcConfig.bridgeBotID,
-	);
-
-	if (!isConfiguredWebhook && !isConfiguredBridgeBot) {
+	if (
+		!isConfiguredMinecraftWebhookMessage(
+			message,
+			mcConfig,
+			configuredGuildId,
+			botUserId,
+		)
+	) {
 		return null;
 	}
 
@@ -377,8 +444,24 @@ const resolveAuthorizedMinecraftPlayerMessage = (
 		typeof message.content === "string" ? message.content.trim() : "";
 	if (!rawContent.length) return null;
 
-	// Case 1: Configured webhook (supports both shared-webhook "<Player> ..." and per-player webhook username)
-	if (isConfiguredWebhook) {
+	// Primary path (Discord Chat Mod enableWebhookMode = true / discordPlayerMessageWebhookStyle):
+	// Webhook username is the Minecraft player identity and raw content is the command/message.
+	const webhookPlayer = extractCleanPlayerName(
+		message.author.username,
+		botUsername,
+	);
+	if (webhookPlayer) {
+		return {
+			playerName: webhookPlayer.displayName,
+			normalizedPlayerName: webhookPlayer.normalizedName,
+			messageText: rawContent,
+			sourceType: "webhook",
+		};
+	}
+
+	// Fallback path for shared webhooks using a reserved bridge display name (e.g. "Minecraft")
+	// where the player name is relayed in content (e.g. "<Steve> s! hello").
+	if (isReservedSharedWebhookName(message.author.username, botUsername)) {
 		const relayed = parseRelayedPlayerChat(rawContent, botUsername);
 		if (relayed) {
 			return {
@@ -388,21 +471,75 @@ const resolveAuthorizedMinecraftPlayerMessage = (
 				sourceType: "webhook",
 			};
 		}
+	}
 
-		const player = extractCleanPlayerName(message.author.username, botUsername);
-		if (!player) {
-			return null;
-		}
+	return null;
+};
 
-		return {
-			playerName: player.displayName,
-			normalizedPlayerName: player.normalizedName,
-			messageText: rawContent,
-			sourceType: "webhook",
-		};
+const resolveAuthorizedMinecraftPlayerMessage = (
+	message: BridgeMessageLike,
+	mcConfig: IMinecraftConfig | null | undefined,
+	botUserId?: string,
+	botUsername?: string,
+	configuredGuildId?: string,
+): AuthorizedMinecraftPlayerMessage | null => {
+	if (!mcConfig || !mcConfig.enabled) return null;
+
+	const guildId = getMessageGuildId(message);
+	const channelId = getMessageChannelId(message);
+	if (!guildId || !channelId) return null;
+
+	const expectedGuildId =
+		typeof configuredGuildId === "string" ? configuredGuildId.trim() : "";
+	if (expectedGuildId && guildId !== expectedGuildId) {
+		return null;
+	}
+
+	const configuredChannelId =
+		typeof mcConfig.channelID === "string" ? mcConfig.channelID.trim() : "";
+	if (!configuredChannelId || channelId !== configuredChannelId) {
+		return null;
+	}
+
+	if (botUserId && message.author.id === botUserId) {
+		return null;
+	}
+
+	// Case 1: Dedicated configured Minecraft webhook recognition path
+	if (message.webhookId) {
+		return resolveConfiguredMinecraftWebhookMessage(
+			message,
+			mcConfig,
+			botUserId,
+			botUsername,
+			configuredGuildId,
+		);
 	}
 
 	// Case 2: Configured bridge bot (must be a demonstrably relayed player-chat message)
+	const configuredBridgeBotId =
+		typeof mcConfig.bridgeBotID === "string"
+			? mcConfig.bridgeBotID.trim()
+			: "";
+	const isConfiguredBridgeBot = Boolean(
+		message.author.bot &&
+			configuredBridgeBotId &&
+			message.author.id === configuredBridgeBotId,
+	);
+
+	if (!isConfiguredBridgeBot) {
+		return null;
+	}
+
+	// Never let an achievement announcement enter direct player-command pipelines
+	if (parseMinecraftAchievement(message, botUsername)) {
+		return null;
+	}
+
+	const rawContent =
+		typeof message.content === "string" ? message.content.trim() : "";
+	if (!rawContent.length) return null;
+
 	const relayed = parseRelayedPlayerChat(rawContent, botUsername);
 	if (!relayed) {
 		return null;
@@ -586,12 +723,14 @@ export const resolveMinecraftTranslationMessage = (
 	mcConfig: IMinecraftConfig | null | undefined,
 	botUserId?: string,
 	botUsername?: string,
+	configuredGuildId?: string,
 ): ResolvedMinecraftTranslationMessage | null => {
 	const authorized = resolveAuthorizedMinecraftPlayerMessage(
 		message,
 		mcConfig,
 		botUserId,
 		botUsername,
+		configuredGuildId,
 	);
 	if (!authorized) {
 		return null;
@@ -613,12 +752,19 @@ export const resolveMinecraftDirectMessage = (
 	mcConfig: IMinecraftConfig | null | undefined,
 	botUserId?: string,
 	botUsername?: string,
+	configuredGuildId?: string,
 ): ResolvedMinecraftDirectMessage | null => {
+	const guildId = getMessageGuildId(message);
+	if (!guildId) {
+		return null;
+	}
+
 	const authorized = resolveAuthorizedMinecraftPlayerMessage(
 		message,
 		mcConfig,
 		botUserId,
 		botUsername,
+		configuredGuildId,
 	);
 	if (!authorized || !/^s!/i.test(authorized.messageText)) {
 		return null;
@@ -631,7 +777,7 @@ export const resolveMinecraftDirectMessage = (
 
 	return {
 		actorId: buildMinecraftIdentity(
-			message.guild!.id,
+			guildId,
 			authorized.normalizedPlayerName,
 		),
 		speakerName: authorized.playerName,
@@ -670,6 +816,17 @@ export const getLogicalChannelSpeaker = (
 
 	// Webhook or bot relayed message: isolate speakers by player identity rather than shared webhook/bot ID
 	if (msg.webhookId || msg.author.bot) {
+		if (msg.webhookId) {
+			const player = extractCleanPlayerName(msg.author.username);
+			if (player) {
+				return {
+					speakerKey: `wh:${msg.webhookId}:${player.normalizedName}`,
+					displayName: player.displayName,
+					normalizedContent: rawContent.replace(/^s!/i, "").trim(),
+				};
+			}
+		}
+
 		const relayed = parseRelayedPlayerChat(rawContent);
 		if (relayed) {
 			const prefix = msg.webhookId ? `wh:${msg.webhookId}` : `bot:${msg.author.id}`;
@@ -681,11 +838,10 @@ export const getLogicalChannelSpeaker = (
 		}
 
 		if (msg.webhookId) {
-			const player = extractCleanPlayerName(msg.author.username);
 			const rawName = (msg.author.username || "unknown").trim();
 			return {
-				speakerKey: `wh:${msg.webhookId}:${player ? player.normalizedName : `raw:${rawName.toLowerCase()}`}`,
-				displayName: player ? player.displayName : rawName || "Unknown",
+				speakerKey: `wh:${msg.webhookId}:raw:${rawName.toLowerCase()}`,
+				displayName: rawName || "Unknown",
 				normalizedContent: rawContent.replace(/^s!/i, "").trim(),
 			};
 		}

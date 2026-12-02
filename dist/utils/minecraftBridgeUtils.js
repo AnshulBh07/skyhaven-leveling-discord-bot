@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.getAchievementRuntimeStateSizes = exports.resetAchievementRuntimeState = exports.tryReserveAchievementCooldown = exports.isDuplicateAchievementMessage = exports.getLogicalChannelSpeaker = exports.sanitizeMinecraftDirectReply = exports.resolveMinecraftDirectMessage = exports.resolveMinecraftTranslationMessage = exports.parseMinecraftTranslationCommand = exports.isValidIso6391Code = exports.parseMinecraftAchievement = exports.parseRelayedPlayerChat = exports.buildMinecraftIdentity = exports.normalizeMinecraftPlayerName = exports.extractCleanPlayerName = exports.stripDiscordMarkdown = exports.TRANSLATION_USAGE_MESSAGE = void 0;
+exports.getAchievementRuntimeStateSizes = exports.resetAchievementRuntimeState = exports.tryReserveAchievementCooldown = exports.isDuplicateAchievementMessage = exports.getLogicalChannelSpeaker = exports.sanitizeMinecraftDirectReply = exports.resolveMinecraftDirectMessage = exports.resolveMinecraftTranslationMessage = exports.parseMinecraftTranslationCommand = exports.isValidIso6391Code = exports.resolveConfiguredMinecraftWebhookMessage = exports.isConfiguredMinecraftWebhookMessage = exports.parseMinecraftAchievement = exports.parseRelayedPlayerChat = exports.buildMinecraftIdentity = exports.normalizeMinecraftPlayerName = exports.extractCleanPlayerName = exports.stripDiscordMarkdown = exports.TRANSLATION_USAGE_MESSAGE = void 0;
 // Standard Java/Bedrock safe player name (optional leading '.' for Geyser/Bedrock)
 const MINECRAFT_NAME_REGEX = /^\.?[a-zA-Z0-9_]{2,16}$/;
 // Generic bridge / system display names that must never be treated as a player identity
@@ -76,6 +76,37 @@ const ISO_639_1_CODES = new Set([
     "yi", "yo",
     "za", "zh", "zu",
 ]);
+const getMessageGuildId = (message) => {
+    var _a;
+    const direct = typeof message.guildId === "string" ? message.guildId.trim() : "";
+    const nested = typeof ((_a = message.guild) === null || _a === void 0 ? void 0 : _a.id) === "string" ? message.guild.id.trim() : "";
+    if (direct && nested && direct !== nested) {
+        return null;
+    }
+    return direct || nested || null;
+};
+const getMessageChannelId = (message) => {
+    var _a;
+    const direct = typeof message.channelId === "string" ? message.channelId.trim() : "";
+    const nested = typeof ((_a = message.channel) === null || _a === void 0 ? void 0 : _a.id) === "string" ? message.channel.id.trim() : "";
+    if (direct && nested && direct !== nested) {
+        return null;
+    }
+    return direct || nested || null;
+};
+const isReservedSharedWebhookName = (raw, botUsername) => {
+    if (typeof raw !== "string")
+        return false;
+    const cleaned = (0, exports.stripDiscordMarkdown)(raw).trim().toLowerCase();
+    if (!cleaned.length)
+        return false;
+    if (cleaned === "seraphina")
+        return false;
+    if (botUsername && cleaned === botUsername.trim().toLowerCase()) {
+        return false;
+    }
+    return RESERVED_BRIDGE_NAMES.has(cleaned);
+};
 const stripDiscordMarkdown = (raw) => {
     return raw
         .replace(/\\([*_`~<>|])/g, "$1")
@@ -179,8 +210,8 @@ const parseMinecraftAchievement = (message, botUsername) => {
         const trimmed = rawCandidate.trim();
         if (!trimmed.length)
             continue;
-        // Never treat s!/t! commands or relayed player chat as an achievement
-        if (/^(?:s!|t!)/i.test(trimmed))
+        // Never treat s!/t!/tl! commands or relayed player chat as an achievement
+        if (/^(?:s!|t!|tl!)/i.test(trimmed))
             continue;
         if (RELAYED_ANGLE_CHAT_REGEX.test(trimmed))
             continue;
@@ -213,26 +244,36 @@ const parseMinecraftAchievement = (message, botUsername) => {
     return null;
 };
 exports.parseMinecraftAchievement = parseMinecraftAchievement;
-const resolveAuthorizedMinecraftPlayerMessage = (message, mcConfig, botUserId, botUsername) => {
-    var _a, _b;
+const isConfiguredMinecraftWebhookMessage = (message, mcConfig, configuredGuildId, botUserId) => {
     if (!mcConfig || !mcConfig.enabled)
-        return null;
-    if (!((_a = message.guild) === null || _a === void 0 ? void 0 : _a.id) || !((_b = message.channel) === null || _b === void 0 ? void 0 : _b.id))
-        return null;
-    if (!mcConfig.channelID || message.channel.id !== mcConfig.channelID) {
-        return null;
+        return false;
+    const guildId = getMessageGuildId(message);
+    const channelId = getMessageChannelId(message);
+    if (!guildId || !channelId)
+        return false;
+    const expectedGuildId = typeof configuredGuildId === "string" ? configuredGuildId.trim() : "";
+    if (expectedGuildId && guildId !== expectedGuildId) {
+        return false;
+    }
+    const configuredChannelId = typeof mcConfig.channelID === "string" ? mcConfig.channelID.trim() : "";
+    if (!configuredChannelId || channelId !== configuredChannelId) {
+        return false;
+    }
+    const configuredWebhookId = typeof mcConfig.webhookID === "string" ? mcConfig.webhookID.trim() : "";
+    const msgWebhookId = typeof message.webhookId === "string" ? message.webhookId.trim() : "";
+    if (!configuredWebhookId ||
+        !msgWebhookId ||
+        msgWebhookId !== configuredWebhookId) {
+        return false;
     }
     if (botUserId && message.author.id === botUserId) {
-        return null;
+        return false;
     }
-    const isConfiguredWebhook = Boolean(message.webhookId &&
-        mcConfig.webhookID &&
-        message.webhookId === mcConfig.webhookID);
-    const isConfiguredBridgeBot = Boolean(!message.webhookId &&
-        message.author.bot &&
-        mcConfig.bridgeBotID &&
-        message.author.id === mcConfig.bridgeBotID);
-    if (!isConfiguredWebhook && !isConfiguredBridgeBot) {
+    return true;
+};
+exports.isConfiguredMinecraftWebhookMessage = isConfiguredMinecraftWebhookMessage;
+const resolveConfiguredMinecraftWebhookMessage = (message, mcConfig, botUserId, botUsername, configuredGuildId) => {
+    if (!(0, exports.isConfiguredMinecraftWebhookMessage)(message, mcConfig, configuredGuildId, botUserId)) {
         return null;
     }
     // Never let an achievement announcement enter direct player-command pipelines
@@ -242,8 +283,20 @@ const resolveAuthorizedMinecraftPlayerMessage = (message, mcConfig, botUserId, b
     const rawContent = typeof message.content === "string" ? message.content.trim() : "";
     if (!rawContent.length)
         return null;
-    // Case 1: Configured webhook (supports both shared-webhook "<Player> ..." and per-player webhook username)
-    if (isConfiguredWebhook) {
+    // Primary path (Discord Chat Mod enableWebhookMode = true / discordPlayerMessageWebhookStyle):
+    // Webhook username is the Minecraft player identity and raw content is the command/message.
+    const webhookPlayer = (0, exports.extractCleanPlayerName)(message.author.username, botUsername);
+    if (webhookPlayer) {
+        return {
+            playerName: webhookPlayer.displayName,
+            normalizedPlayerName: webhookPlayer.normalizedName,
+            messageText: rawContent,
+            sourceType: "webhook",
+        };
+    }
+    // Fallback path for shared webhooks using a reserved bridge display name (e.g. "Minecraft")
+    // where the player name is relayed in content (e.g. "<Steve> s! hello").
+    if (isReservedSharedWebhookName(message.author.username, botUsername)) {
         const relayed = (0, exports.parseRelayedPlayerChat)(rawContent, botUsername);
         if (relayed) {
             return {
@@ -253,18 +306,49 @@ const resolveAuthorizedMinecraftPlayerMessage = (message, mcConfig, botUserId, b
                 sourceType: "webhook",
             };
         }
-        const player = (0, exports.extractCleanPlayerName)(message.author.username, botUsername);
-        if (!player) {
-            return null;
-        }
-        return {
-            playerName: player.displayName,
-            normalizedPlayerName: player.normalizedName,
-            messageText: rawContent,
-            sourceType: "webhook",
-        };
+    }
+    return null;
+};
+exports.resolveConfiguredMinecraftWebhookMessage = resolveConfiguredMinecraftWebhookMessage;
+const resolveAuthorizedMinecraftPlayerMessage = (message, mcConfig, botUserId, botUsername, configuredGuildId) => {
+    if (!mcConfig || !mcConfig.enabled)
+        return null;
+    const guildId = getMessageGuildId(message);
+    const channelId = getMessageChannelId(message);
+    if (!guildId || !channelId)
+        return null;
+    const expectedGuildId = typeof configuredGuildId === "string" ? configuredGuildId.trim() : "";
+    if (expectedGuildId && guildId !== expectedGuildId) {
+        return null;
+    }
+    const configuredChannelId = typeof mcConfig.channelID === "string" ? mcConfig.channelID.trim() : "";
+    if (!configuredChannelId || channelId !== configuredChannelId) {
+        return null;
+    }
+    if (botUserId && message.author.id === botUserId) {
+        return null;
+    }
+    // Case 1: Dedicated configured Minecraft webhook recognition path
+    if (message.webhookId) {
+        return (0, exports.resolveConfiguredMinecraftWebhookMessage)(message, mcConfig, botUserId, botUsername, configuredGuildId);
     }
     // Case 2: Configured bridge bot (must be a demonstrably relayed player-chat message)
+    const configuredBridgeBotId = typeof mcConfig.bridgeBotID === "string"
+        ? mcConfig.bridgeBotID.trim()
+        : "";
+    const isConfiguredBridgeBot = Boolean(message.author.bot &&
+        configuredBridgeBotId &&
+        message.author.id === configuredBridgeBotId);
+    if (!isConfiguredBridgeBot) {
+        return null;
+    }
+    // Never let an achievement announcement enter direct player-command pipelines
+    if ((0, exports.parseMinecraftAchievement)(message, botUsername)) {
+        return null;
+    }
+    const rawContent = typeof message.content === "string" ? message.content.trim() : "";
+    if (!rawContent.length)
+        return null;
     const relayed = (0, exports.parseRelayedPlayerChat)(rawContent, botUsername);
     if (!relayed) {
         return null;
@@ -418,8 +502,8 @@ const parseMinecraftTranslationCommand = (rawText) => {
     };
 };
 exports.parseMinecraftTranslationCommand = parseMinecraftTranslationCommand;
-const resolveMinecraftTranslationMessage = (message, mcConfig, botUserId, botUsername) => {
-    const authorized = resolveAuthorizedMinecraftPlayerMessage(message, mcConfig, botUserId, botUsername);
+const resolveMinecraftTranslationMessage = (message, mcConfig, botUserId, botUsername, configuredGuildId) => {
+    const authorized = resolveAuthorizedMinecraftPlayerMessage(message, mcConfig, botUserId, botUsername, configuredGuildId);
     if (!authorized) {
         return null;
     }
@@ -430,8 +514,12 @@ const resolveMinecraftTranslationMessage = (message, mcConfig, botUserId, botUse
     return Object.assign(Object.assign({}, parsed), { sourceType: authorized.sourceType });
 };
 exports.resolveMinecraftTranslationMessage = resolveMinecraftTranslationMessage;
-const resolveMinecraftDirectMessage = (message, mcConfig, botUserId, botUsername) => {
-    const authorized = resolveAuthorizedMinecraftPlayerMessage(message, mcConfig, botUserId, botUsername);
+const resolveMinecraftDirectMessage = (message, mcConfig, botUserId, botUsername, configuredGuildId) => {
+    const guildId = getMessageGuildId(message);
+    if (!guildId) {
+        return null;
+    }
+    const authorized = resolveAuthorizedMinecraftPlayerMessage(message, mcConfig, botUserId, botUsername, configuredGuildId);
     if (!authorized || !/^s!/i.test(authorized.messageText)) {
         return null;
     }
@@ -440,7 +528,7 @@ const resolveMinecraftDirectMessage = (message, mcConfig, botUserId, botUsername
         return null;
     }
     return {
-        actorId: (0, exports.buildMinecraftIdentity)(message.guild.id, authorized.normalizedPlayerName),
+        actorId: (0, exports.buildMinecraftIdentity)(guildId, authorized.normalizedPlayerName),
         speakerName: authorized.playerName,
         normalizedPlayerName: authorized.normalizedPlayerName,
         rawPrefixedContent: authorized.messageText,
@@ -468,6 +556,16 @@ const getLogicalChannelSpeaker = (msg, clientUserId) => {
     }
     // Webhook or bot relayed message: isolate speakers by player identity rather than shared webhook/bot ID
     if (msg.webhookId || msg.author.bot) {
+        if (msg.webhookId) {
+            const player = (0, exports.extractCleanPlayerName)(msg.author.username);
+            if (player) {
+                return {
+                    speakerKey: `wh:${msg.webhookId}:${player.normalizedName}`,
+                    displayName: player.displayName,
+                    normalizedContent: rawContent.replace(/^s!/i, "").trim(),
+                };
+            }
+        }
         const relayed = (0, exports.parseRelayedPlayerChat)(rawContent);
         if (relayed) {
             const prefix = msg.webhookId ? `wh:${msg.webhookId}` : `bot:${msg.author.id}`;
@@ -478,11 +576,10 @@ const getLogicalChannelSpeaker = (msg, clientUserId) => {
             };
         }
         if (msg.webhookId) {
-            const player = (0, exports.extractCleanPlayerName)(msg.author.username);
             const rawName = (msg.author.username || "unknown").trim();
             return {
-                speakerKey: `wh:${msg.webhookId}:${player ? player.normalizedName : `raw:${rawName.toLowerCase()}`}`,
-                displayName: player ? player.displayName : rawName || "Unknown",
+                speakerKey: `wh:${msg.webhookId}:raw:${rawName.toLowerCase()}`,
+                displayName: rawName || "Unknown",
                 normalizedContent: rawContent.replace(/^s!/i, "").trim(),
             };
         }
