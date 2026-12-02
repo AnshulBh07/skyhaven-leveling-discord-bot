@@ -3,7 +3,10 @@ import { moodType } from "../interfaces";
 import axios from "axios";
 import { HarmBlockThreshold, HarmCategory } from "@google/genai";
 import { aiModel, genAI, imageAnalysisPrompt } from "./seraphinaPrompt";
-import ChatMemory from "../../models/chatMemorySchema";
+import {
+  appendChatMemoryTurn,
+  CHAT_MEMORY_MAX_HISTORY,
+} from "../chatMemoryUtils";
 
 // we need to convert the image to bytes
 const convertToBytes = async (url: string) => {
@@ -17,7 +20,7 @@ const convertToBytes = async (url: string) => {
   }
 };
 
-const MAX_HISTORY = 20;
+const MAX_HISTORY = CHAT_MEMORY_MAX_HISTORY;
 
 export const seraphinaAnalyzeImage = async (
   userId: string,
@@ -26,17 +29,7 @@ export const seraphinaAnalyzeImage = async (
   mood: moodType
 ) => {
   try {
-    const memory =
-      (await ChatMemory.findOne({ userID: userId })) ||
-      new ChatMemory({ userID: userId, messages: [] });
-
-    // Add user input to memory *before* sending to Gemini
-    memory.messages.push({ role: "user", content: msg });
-
-    if (memory.messages.length > MAX_HISTORY) {
-      memory.messages.splice(0, memory.messages.length - MAX_HISTORY);
-    }
-
+    const userTimeStamp = Date.now();
     const base64EncodedImage = await convertToBytes(attachment.url);
 
     if (!base64EncodedImage) {
@@ -82,18 +75,19 @@ export const seraphinaAnalyzeImage = async (
       },
     });
 
-    if (!reply.text)
+    if (!reply.text || !reply.text.trim())
       return "Hmm... I couldn't analyze that image, Is everything good with your image??";
 
-    // Add model's reply to memory
-    memory.messages.push({ role: "model", content: reply.text as string });
+    const userContent = msg.trim() || "[Shared an image]";
 
-    // Re-check history length after adding model's response
-    if (memory.messages.length > MAX_HISTORY) {
-      memory.messages.splice(0, memory.messages.length - MAX_HISTORY);
-    }
-
-    await memory.save();
+    await appendChatMemoryTurn(
+      userId,
+      userContent,
+      reply.text,
+      userTimeStamp,
+      Date.now(),
+      MAX_HISTORY
+    );
 
     return reply.text;
   } catch (err) {

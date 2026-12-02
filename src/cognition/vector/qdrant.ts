@@ -66,6 +66,22 @@ export const insertVector = async (
 		});
 	} catch (err) {
 		console.error("Error while inserting in qdrant db : ", err);
+		throw err;
+	}
+};
+
+export const deleteVector = async (
+	collectionName: string,
+	vectorID: string,
+): Promise<boolean> => {
+	try {
+		await qdrant.delete(collectionName, {
+			points: [vectorID],
+		});
+		return true;
+	} catch (err) {
+		console.error("Error while deleting vector point from qdrant : ", err);
+		return false;
 	}
 };
 
@@ -80,11 +96,9 @@ export const searchVector = async (
 			limit: 15,
 		};
 
-		if (collectionName !== "semantic_memories") {
-			searchOptions.filter = {
-				must: [{ key: "userID", match: { value: user_id } }],
-			};
-		}
+		searchOptions.filter = {
+			must: [{ key: "userID", match: { value: user_id } }],
+		};
 
 		const results = await qdrant.search(collectionName, searchOptions);
 

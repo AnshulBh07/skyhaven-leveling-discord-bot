@@ -30,6 +30,13 @@ export const extractEpisodicMemory = async (
 			text: { format: zodTextFormat(episodicMemorySchema, "episodic_memory") },
 		});
 
+		if (response.status === "incomplete") {
+			console.warn("Episodic memory extraction response incomplete; skipping:", {
+				reason: response.incomplete_details?.reason,
+			});
+			return undefined;
+		}
+
 		// You pass the user's *latest* message to sendMessage
 		const parsed = response.output_parsed;
 
@@ -58,6 +65,13 @@ export const extractSemanticMemory = async (
 
 			text: { format: zodTextFormat(semanticMemorySchema, "semantic_memory") },
 		});
+
+		if (result.status === "incomplete") {
+			console.warn("Semantic memory extraction response incomplete; skipping:", {
+				reason: result.incomplete_details?.reason,
+			});
+			return undefined;
+		}
 
 		// You pass the user's *latest* message to sendMessage
 		const reply = result.output_parsed;
@@ -91,6 +105,16 @@ export const extractRelationshipMemory = async (
 			},
 		});
 
+		if (result.status === "incomplete") {
+			console.warn(
+				"Relationship memory extraction response incomplete; skipping:",
+				{
+					reason: result.incomplete_details?.reason,
+				},
+			);
+			return undefined;
+		}
+
 		// You pass the user's *latest* message to sendMessage
 		const reply = result.output_parsed;
 
@@ -121,6 +145,16 @@ export const extractReflectionMemory = async (
 				format: zodTextFormat(reflectiveMemorySchema, "reflection_memory"),
 			},
 		});
+
+		if (result.status === "incomplete") {
+			console.warn(
+				"Reflection memory extraction response incomplete; skipping:",
+				{
+					reason: result.incomplete_details?.reason,
+				},
+			);
+			return undefined;
+		}
 
 		// You pass the user's *latest* message to sendMessage
 		const reply = result.output_parsed;

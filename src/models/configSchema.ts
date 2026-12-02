@@ -2,13 +2,14 @@
 // each supposed minibot is represented as a new sub subsystem for core bot
 // therefore contains config for each system
 import mongoose from "mongoose";
+import { invalidateGuildConfigCache } from "../utils/configCache";
 
 const Schema = mongoose.Schema;
 
 const LevelRolesSchema = new Schema(
 	{
-		minLevel: { type: Number, requird: true },
-		maxLevel: { type: Number, requird: true },
+		minLevel: { type: Number, required: true },
+		maxLevel: { type: Number, required: true },
 		roleID: { type: String, required: true },
 	},
 	{ timestamps: false, _id: false, _v: false },
@@ -26,7 +27,7 @@ const BanSchema = new Schema(
 	{
 		userID: { type: String, required: true, default: "" },
 		reason: { type: String, default: "" },
-		banDate: { type: Date, required: true, default: new Date() },
+		banDate: { type: Date, required: true, default: Date.now },
 		banBy: { type: String, required: true, default: "" }, //user who banned, stores user id
 	},
 	{ timestamps: false, _id: false, _v: false },
@@ -36,7 +37,7 @@ const KickSchema = new Schema(
 	{
 		userID: { type: String, required: true, default: "" },
 		reason: { type: String, default: "" },
-		kickDate: { type: Date, required: true, default: new Date() },
+		kickDate: { type: Date, required: true, default: Date.now },
 		kickBy: { type: String, required: true, default: "" }, //user who banned, stores user id
 	},
 	{ timestamps: false, _id: false, _v: false },
@@ -158,6 +159,25 @@ const MoodSchema = new Schema(
 	{ timestamps: true, _id: false, _v: false },
 );
 
+const MinecraftConfig = new Schema(
+	{
+		enabled: { type: Boolean, default: false },
+		channelID: { type: String, default: "" },
+		webhookID: { type: String, default: "" },
+		bridgeBotID: { type: String, default: "" },
+		achievementCommentaryEnabled: { type: Boolean, default: false },
+		achievementCommentaryProbability: {
+			type: Number,
+			default: 0.25,
+			min: 0,
+			max: 1,
+		},
+		globalCooldownSeconds: { type: Number, default: 120, min: 0 },
+		perPlayerCooldownSeconds: { type: Number, default: 600, min: 0 },
+	},
+	{ timestamps: false, _id: false, _v: false },
+);
+
 const ConfigSchema = new Schema(
 	{
 		serverID: { type: String, required: true, unique: true, default: "" },
@@ -174,6 +194,7 @@ const ConfigSchema = new Schema(
 		raidConfig: { type: RaidConfig, required: true },
 		communitySupportConfig: { type: CommunitySupportConfig, required: true },
 		moodConfig: { type: MoodSchema, required: true },
+		minecraftConfig: { type: MinecraftConfig, default: () => ({}) },
 		bannedUsers: { type: [BanSchema], default: [] },
 		kickedUsers: { type: [KickSchema], default: [] },
 		users: [
@@ -185,6 +206,20 @@ const ConfigSchema = new Schema(
 	},
 	{ timestamps: true },
 );
+
+ConfigSchema.post("save", function (doc) {
+	if (doc && doc.serverID) {
+		invalidateGuildConfigCache(doc.serverID);
+	}
+});
+
+ConfigSchema.post(["findOneAndUpdate", "updateOne", "findOneAndDelete"], function (res: any) {
+	const filter = (this as any).getFilter ? (this as any).getFilter() : {};
+	const serverID = filter.serverID || (res && res.serverID);
+	if (serverID) {
+		invalidateGuildConfigCache(serverID);
+	}
+});
 
 const Config = mongoose.model("Config", ConfigSchema);
 

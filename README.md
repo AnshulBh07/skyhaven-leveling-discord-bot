@@ -1,91 +1,203 @@
-***** PHASE 1 *****
-🎯 CORE FEATURES: DISCORD LEVELING SYSTEM
+﻿# Seraphina Discord Bot
 
-1. 📈 XP & LEVELING SYSTEM
-   - Users gain XP based on message activity (with cooldown to prevent spam farming).
-   - XP-to-level formula (e.g. `XP = 5 * level² + 50 * level + 100`) determines level-ups.
-   - Level-up detection and notification in a dedicated channel.
+Seraphina is an intelligent Discord bot tailored for gaming communities and Toram Online guilds. Built with TypeScript, Node.js, Discord.js v14, MongoDB, and Qdrant Vector Database, Seraphina combines automated server operations with an evolving, multi-layered cognitive AI assistant.
 
-3. 🧍 USER COMMANDS
-   - `/rank` – Display user level, XP, and rank.
-   - `/leaderboard` – Show top users in the server by level.
+---
 
-4. 🗃️ DATABASE INTEGRATION
-   - Store user data (XP, levels) and guild settings in MongoDB for persistence.
+## Key Features
 
-5. 🚫 RESTRICTIONS
-   - No XP from:
-     - Bots
-     - Slash commands
-     - Ignored or blacklisted channels
-     - Non-text channels (e.g. voice)
-   - Commands cannot be used in blacklisted channels.
-   - Anti-spam cooldown applied per user per guild.
+* **Cognitive AI Assistant (`s! <message>`)**:
+  * Powered by Google Gemini 3.5 Flash-Lite (`gemini-3.5-flash-lite`) and OpenAI.
+  * Long-term personalized memory using Qdrant vector retrieval and MongoDB.
+  * Multi-layer cognitive architecture tracking episodic experiences, semantic beliefs, interpersonal relationship bonds (trust, attachment), and self-reflections.
+  * 17 dynamic mood personalities (e.g. *serene*, *tsundere*, *divinePride*, *playful*) rotating daily or configurable by administrators.
+* **Toram Online Guide Assistant (`t! <question>`)**:
+  * Semantic and fuzzy knowledge lookup across bundled guide PDFs in `src/data/guides/` answering player build and game mechanics queries.
+* **Server Leveling & Activity Rewards (`/lvl`)**:
+  * Automatic XP calculation for text, attachments, reactions, emojis, and voice channel participation.
+  * Customizable cooldowns, role progression tiers, and notification channels.
+  * High-resolution canvas-rendered rank cards and interactive top-10 leaderboards.
+* **Guild Operations & Coordination**:
+  * **/raid**: 12-player boss raid coordination with role allotment (Tank, DPS, Support), automated countdown reminders (scouting, participation, review), and attendance reliability scoring.
+  * **/gq & /mz**: Submission and review workflows for guild quests and maze runs, utilizing perceptual image hashing to detect duplicate screenshots.
+  * **/ga**: Automated giveaway management with level-based role access checks and reroll features.
+  * **/community-support**: Crowdfunded community support campaigns and donation tracking.
+* **Moderation & Community Management (`/mod`)**:
+  * Interactive configuration checklist (`/mod setup`), bot admin delegations, welcome/farewell cards, boost notifications, and ban/kick logging.
 
-📜 LEVEL ROLES — SKYHAVEN 🏰
+---
 
-| Level Range | Role Name            |
-|-------------|----------------------|
-| 1–5         | Certified Lurker     |
-| 6–10        | Yapmaster Apprentice |
-| 11–20       | Message Goblin       |
-| 21–30       | Keyboard Crusader    |
-| 31–50       | Legendary Typist     |
-| 51–69       | The Yapfather        |
-| 70+         | Chat Ascendant       |
+## Architectural Overview
 
+Seraphina separates high-throughput Discord gateway events and immediate conversational responses from CPU-intensive graphics rendering and background cognitive synthesis:
 
-***** PHASE 2 *****
-👤 ECONOMY AND ADMIN COMMANDS
+```mermaid
+flowchart TD
+    Discord["Discord Gateway / REST API"] --> Events["Event & Interaction Routers"]
+    
+    subgraph CoreServices["Seraphina Core Services"]
+        Events --> ConfigCache["Guild Config Cache (60s TTL)"]
+        Events --> Leveling["Leveling & XP Engine"]
+        Events --> CommandExec["Slash Command Execution"]
+        Events --> AIConversation["Seraphina Assistant (s!)"]
+        Events --> ToramAssistant["Toram Guide Assistant (t!)"]
+    end
+    
+    subgraph CanvasPipeline["Canvas Graphics Engine"]
+        CommandExec --> CanvasEngine["Canvas Graphics Engine (Rank & Leaderboards)"]
+        CanvasEngine <--> StaticAssets["In-Memory Decoded Asset Cache"]
+    end
+    
+    subgraph DataStorage["Persistence Layer"]
+        ConfigCache <--> MongoDB[("MongoDB (Mongoose)")]
+        Leveling <--> MongoDB
+        CommandExec <--> MongoDB
+        AIConversation <--> MongoDB
+        AIConversation <--> Qdrant[("Qdrant Vector DB")]
+    end
+    
+    subgraph BackgroundWorkers["Background Asynchronous Workers"]
+        AIConversation -.-> CognitionQueue["Cognition Queue"]
+        CronWorker["5-Minute Cron Worker"] --> CognitionQueue
+        CronWorker --> MemoryExtractors["OpenAI Memory Extraction"]
+        MemoryExtractors --> Qdrant
+        MemoryExtractors --> MongoDB
+    end
+```
 
-1. 🛠️ ADMIN COMMANDS
-All of the following are subcommands under: /xpconfig
+For in-depth architectural details, refer to the [System Architecture Guide](docs/ARCHITECTURE.md).
 
-   - `/xpconfig notif-channel`         → Set the notification channel for level-up messages.
-   - `/xpconfig ignore-channel`        → Prevent XP gain in specified channels.
-   - `/xpconfig listen-channel`        → Remove a channel from the ignore list.
-   - `/xpconfig blacklist-channel`     → Block all command usage in a channel.
-   - `/xpconfig whitelist-channel`     → Remove a channel from the blacklist.
-   - `/xpconfig view`                  → View the current server configuration for the bot.
+---
 
+## Project Structure
 
-2. 💰 ECONOMY COMMANDS
-   - `/setxp @user <amount>`           → Set a user's XP to a specific amount.
-   - `/addxp @user <amount>`           → Add XP to a user.
-   - `/removexp @user <amount>`        → Removes specified amount of xp from user.
-   - `/setlevel @user <level>`         → Set a user's level manually.
-   - `/resetserverxp`                  → Reset XP and levels for **all users** in the server.
+```text
+src/
+├── index.ts                 # Application entry point: env loading, DB connect, bot login
+├── commands/                # Slash command definitions organized by subsystem
+│   ├── community-support/   # Community fundraising campaigns
+│   ├── giveaways/           # Giveaways and role raffles
+│   ├── gquests/             # Guild quest screenshot submissions & reviews
+│   ├── leveling/            # Leveling administration, rank cards, leaderboards
+│   ├── maze/                # Maze climb submissions & leaderboards
+│   ├── moderation/          # Bot admins, welcome/farewell channels, bans/kicks
+│   └── raids/               # Boss raid scheduling, scouting, team review
+├── events/                  # Discord gateway event handlers
+│   ├── messageCreate/       # XP tracking (handleMessageEvents) and AI chat triggers
+│   ├── interactionCreate/   # Slash command routing and modal submission handlers
+│   ├── voiceStateUpdate/    # Voice activity XP tracking
+│   └── ready/               # Command registration and state recovery
+├── cognition/               # Memory architecture and cognition pipeline
+│   ├── queues.ts/           # Cognition FIFO queue and scheduled worker
+│   ├── vector/              # Qdrant client, Gemini embeddings, memory retrieval
+│   └── zodValidation/       # Zod schemas validating structured memory extraction
+├── models/                  # Mongoose schemas (Config, User, Raid, Memories, Quests)
+├── canvas/                  # Canvas rendering for rank cards and leaderboards
+├── jobs/cron/               # Cron jobs: daily mood, giveaway role checks, cognition worker
+├── data/                    # JSON knowledge bases, mood definitions, and Toram guide PDFs
+└── utils/                   # Shared helpers: config cache, permissions, raid timers
+```
 
+---
 
-***** PHASE 3 *****
-🖼️ RANK & LEVELING CARDS (Canvas-based)
+## Installation & Setup
 
-1. 🧾 USER RANK CARD
-   - Automatically generated when user runs: `/rank`
-   - Displays:
-     - Avatar with circular border
-     - Username and Discriminator
-     - Current XP / XP required for next level
-     - Level and Rank
-     - Progress bar with animated XP fill
-     - Optional badge overlays (if any)
+### Prerequisites
+* **Node.js**: Version `>= 20.0.0`
+* **MongoDB**: A running MongoDB instance (e.g. MongoDB Atlas)
+* **Qdrant**: A running Qdrant vector database instance (cloud or self-hosted)
+* **API Keys**:
+  * Discord Bot Token (with all Privileged Gateway Intents enabled)
+  * Google Gemini API Key
+  * OpenAI API Key
 
-2. 📋 LEADERBOARD CARD
-   - Generated when user runs: `/leaderboard`
-   - Displays:
-     - Top 10 users by XP or Level
-     - Avatars, usernames, and rank numbers
-     - Can be sorted by level or XP
-     - Compact and readable layout
+### Installation Steps
 
-3. 🎨 CUSTOMIZATION FEATURES
-   - Accent color auto-detected from user's Discord profile (fallback to default if `null`)
-   - Dynamic background options (solid, gradient, or custom image)
-   - Rounded corners and soft shadows for visual polish
-   - Smooth XP bar animation with arrow indicator
+1. Clone the repository:
+   ```bash
+   git clone <repository-url>
+   cd discord-bot
+   ```
 
-4. ⚙️ TECH DETAILS
-   - Canvas size: `800 x 180`
-   - Libraries used: `canvas`, `node-fetch`
-   - All elements rendered to canvas before combining into a final image
-   - Error-handling for missing avatars or broken URLs
+2. Install dependencies:
+   ```bash
+   npm install
+   ```
+
+3. Configure environment variables:
+   Create a `.env.development` or `.env.production` file in the project root:
+   ```dotenv
+   NODE_ENV=development
+   DISCORD_BOT_TOKEN=your_discord_bot_token_here
+   ATLAS_URI=mongodb+srv://user:pass@cluster.mongodb.net/seraphina?retryWrites=true&w=majority
+   GEMINI_API_KEY=your_gemini_api_key_here
+   VECTOR_DB_URI=https://your-qdrant-cluster.qdrant.tech:6333
+   VECTOR_DB_KEY=your_qdrant_api_key_here
+   OPENAI_API_KEY=your_openai_api_key_here
+   ```
+
+---
+
+## Environment Variables Reference
+
+| Variable | Required | Description |
+|---|:---:|---|
+| `NODE_ENV` | No | Specifies environment (`development` or `production`). Defaults to `development`. Controls command registration scope. |
+| `DISCORD_BOT_TOKEN` | Yes | Discord Bot Application Token for gateway authentication. |
+| `ATLAS_URI` | Yes | MongoDB connection string for all relational and memory models. |
+| `GEMINI_API_KEY` | Yes | Google Gemini API key used for conversational AI (`s!`), Toram queries (`t!`), vision analysis, and text embeddings (`gemini-embedding-001`). |
+| `VECTOR_DB_URI` | Yes | Endpoint URL for the Qdrant vector database cluster. |
+| `VECTOR_DB_KEY` | Yes | API authorization key for Qdrant. |
+| `OPENAI_API_KEY` | Yes | OpenAI API key used by background memory extraction agents. |
+
+---
+
+## Running the Bot
+
+```bash
+# Run in development mode (watches src/**/*.ts with nodemon)
+npm run dev
+
+# Run directly via ts-node
+npm start
+
+# Compile TypeScript to dist/ and bundle assets
+npm run build
+```
+
+> **Note on Production Builds**: The `npm run build` script compiles TypeScript into `dist/` and copies `src/assets` and JSON data files. To use the `t!` Toram guide query system in production, verify that `src/data/guides/*.pdf` are copied or symlinked to `dist/data/guides/`.
+
+---
+
+## Discord Commands Summary
+
+| Command | Purpose | Access Level |
+|---|---|---|
+| `/lvl rank` | Displays current level, total XP, and server rank card. | Public |
+| `/lvl leaderboard` | Interactive canvas leaderboard with XP filter and pagination. | Public |
+| `/raid start` | Schedules a 12-player guild raid with role reactions and timers. | Raid Manager |
+| `/raid review` | Interactive attendance review thread and reliability scoring. | Raid Manager |
+| `/gq submit` | Submits guild quest screenshot for reward review. | Public |
+| `/mz submit` | Submits maze run screenshot for reward review. | Public |
+| `/ga create` | Creates a scheduled role-eligible giveaway. | Giveaway Manager |
+| `/mod setup` | Diagnostic checklist of guild channel and role configurations. | Server Owner |
+| `/mod mood` | Views or manually overrides Seraphina's active personality mood. | Bot Admin |
+| `s! <message>` | Engages Seraphina in AI conversation with personal memory. | Public |
+| `t! <query>` | Answers Toram Online gameplay questions from bundled guide PDFs. | Public |
+
+For detailed options, arguments, and permission rules, see [Command Documentation](docs/COMMANDS.md).
+
+---
+
+## Complete Documentation Links
+
+* [System Architecture & Lifecycle](docs/ARCHITECTURE.md)
+* [Cognitive Pipeline & Memory Architecture](docs/COGNITIVE_BEHAVIOR.md)
+* [Database Architecture & Mongoose/Qdrant Schemas](docs/DATABASE.md)
+* [Command Subsystems & Permissions Reference](docs/COMMANDS.md)
+
+---
+
+## License
+
+ISC License declared in `package.json`.

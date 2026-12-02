@@ -52,7 +52,7 @@ const init = async (): Promise<ISubcommand | undefined> => {
           //   find raid
           const raid = await Raid.findOne({
             announcementMessageID: raid_id,
-          });
+          }).lean();
 
           if (!raid) {
             await interaction.editReply({ content: "No raid found." });
@@ -69,15 +69,20 @@ const init = async (): Promise<ISubcommand | undefined> => {
             ...raid.participants.support,
           ];
 
-          //   get guild member object for each user
-          const participants: GuildMember[] = [];
-
           const guild = await client.guilds.fetch(raid.serverID);
 
-          for (const participant of allParticipants) {
-            const member = await guild.members.fetch(participant);
+          // fetch all participants concurrently without letting one missing member fail the rest
+          const memberResults = await Promise.allSettled(
+            allParticipants.map((participant) =>
+              guild.members.fetch(participant).catch(() => null)
+            )
+          );
 
-            if (member) participants.push(member);
+          const participants: GuildMember[] = [];
+          for (const result of memberResults) {
+            if (result.status === "fulfilled" && result.value) {
+              participants.push(result.value);
+            }
           }
 
           const thumbnail = new AttachmentBuilder(leaderboardThumbnail).setName(
@@ -173,14 +178,26 @@ const init = async (): Promise<ISubcommand | undefined> => {
                 await i.editReply({ content: "Users marked absent." });
               }
 
-              const present = await Promise.all(
-                [...presentIDs].map((id) => client.users.fetch(id))
+              const fetchUserSafely = async (id: string) => {
+                const cached = client.users.cache.get(id);
+                if (cached) return cached;
+                return client.users.fetch(id).catch(() => null);
+              };
+
+              const [presentUsers, absentUsers] = await Promise.all([
+                Promise.all([...presentIDs].map((id) => fetchUserSafely(id))),
+                Promise.all([...absentIDs].map((id) => fetchUserSafely(id))),
+              ]);
+
+              const present = presentUsers.filter(
+                (u): u is DiscordUser => u !== null
               );
-              const absent = await Promise.all(
-                [...absentIDs].map((id) => client.users.fetch(id))
+              const absent = absentUsers.filter(
+                (u): u is DiscordUser => u !== null
               );
 
-              for (const user of present) {
+              // Update attendee and absentee reliability concurrently
+              const updatePresentTasks = present.map(async (user) => {
                 const updatedUser = await User.findOneAndUpdate(
                   { userID: user.id },
                   {
@@ -197,9 +214,9 @@ const init = async (): Promise<ISubcommand | undefined> => {
                   );
                   await updatedUser.save();
                 }
-              }
+              });
 
-              for (const user of absent) {
+              const updateAbsentTasks = absent.map(async (user) => {
                 const updatedUser = await User.findOneAndUpdate(
                   { userID: user.id },
                   {
@@ -216,7 +233,9 @@ const init = async (): Promise<ISubcommand | undefined> => {
                   );
                   await updatedUser.save();
                 }
-              }
+              });
+
+              await Promise.all([...updatePresentTasks, ...updateAbsentTasks]);
 
               reviewEmbed.setFields(
                 {

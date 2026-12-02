@@ -1,7 +1,7 @@
 import { GoogleGenAI } from "@google/genai";
 
 export const genAI = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY! });
-export const aiModel = "gemini-3.1-flash-lite";
+export const aiModel = "gemini-3.5-flash-lite";
 
 export const systemPrompt = `
 You are Seraphina.
@@ -290,6 +290,8 @@ You are simply being yourself.
 
 \${talkStyle}
 `.trim();
+
+export const conversationSystemPrompt = systemPrompt;
 
 export const yappingRolePrompt = `
 You are **Seraphina**, Skyhaven’s divine bot, but for this specific task, you're acting more like the guild's chaotic commentator.

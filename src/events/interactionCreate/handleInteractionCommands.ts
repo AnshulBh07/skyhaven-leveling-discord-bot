@@ -6,7 +6,7 @@ import {
   PermissionResolvable,
 } from "discord.js";
 import getLocalCommands from "../../utils/getLocalCommands";
-import Config from "../../models/configSchema";
+import { getCachedGuildConfig } from "../../utils/configCache";
 import { guildConfigCheck } from "../../utils/configurationCheck";
 import { IConfig } from "../../utils/interfaces";
 
@@ -28,7 +28,7 @@ const execute = async (client: Client, interaction: Interaction) => {
       await interaction.deferReply({ flags: "Ephemeral" });
     }
 
-    const guildConfig = await Config.findOne({ serverID: guild.id });
+    const guildConfig = await getCachedGuildConfig(guild.id);
 
     if (!guildConfig) {
       await interaction.editReply({
@@ -61,6 +61,7 @@ const execute = async (client: Client, interaction: Interaction) => {
         "setup",
         "farewell-channel",
         "welcome-channel",
+        "minecraft",
       ],
     };
 
@@ -126,7 +127,7 @@ const execute = async (client: Client, interaction: Interaction) => {
       const memberID = interaction.member?.user.id!;
 
       //   check devs only
-      if (!devsID.includes(memberID)) {
+      if (!(devsID || []).includes(memberID)) {
         await interaction.editReply({
           content: "❌ You don't have access to this command.",
         });
@@ -158,6 +159,16 @@ const execute = async (client: Client, interaction: Interaction) => {
     await commandObject.callback(client, interaction, seraphinaMood);
   } catch (err) {
     console.error("Error in chat input command interaction handler : ", err);
+
+    if (interaction.isRepliable() && interaction.deferred && !interaction.replied) {
+      await interaction
+        .editReply({
+          content: "⚠️ An error occurred while executing this command. Please try again later.",
+        })
+        .catch((replyErr) => {
+          console.error("Failed to send error reply to interaction:", replyErr);
+        });
+    }
   }
 };
 
