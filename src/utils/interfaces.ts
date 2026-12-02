@@ -302,6 +302,17 @@ interface ICommunitySupportConfig {
 	banList: UserBan[];
 }
 
+export interface IMinecraftConfig {
+	enabled: boolean;
+	channelID: string;
+	webhookID: string;
+	bridgeBotID: string;
+	achievementCommentaryEnabled: boolean;
+	achievementCommentaryProbability: number;
+	globalCooldownSeconds: number;
+	perPlayerCooldownSeconds: number;
+}
+
 export interface IConfig {
 	serverID: string;
 	botID: string;
@@ -313,6 +324,7 @@ export interface IConfig {
 	raidConfig: IRaidConfig;
 	communitySupportConfig: ICommunitySupportConfig;
 	moodConfig: IMoodConfig;
+	minecraftConfig?: IMinecraftConfig;
 	bannedUsers: UserBan[];
 	kickedUsers: UserKick[];
 	users: Types.ObjectId[] | IUser[];

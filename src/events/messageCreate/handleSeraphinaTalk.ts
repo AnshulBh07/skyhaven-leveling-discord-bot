@@ -14,6 +14,12 @@ import ChatMemory from "../../models/chatMemorySchema";
 import { StoredChatMemory } from "../../utils/interfaces";
 import { retriveRelatedMemories } from "../../cognition/vector/retrieveMemories";
 import { CognitionQueue } from "../../cognition/queues.ts/cognitionQueue";
+import { resolveMinecraftConfig } from "../../commands/moderation/subcommands/minecraft";
+import {
+	getLogicalChannelSpeaker,
+	resolveMinecraftDirectMessage,
+	sanitizeMinecraftDirectReply,
+} from "../../utils/minecraftBridgeUtils";
 
 // Flow for cognition and reply is given below, we try to simulate human thinking
 // message
@@ -40,13 +46,16 @@ export interface ChannelMessageLike {
 	id: string;
 	author: { id: string; bot?: boolean; username?: string };
 	member?: { displayName: string } | null;
+	webhookId?: string | null;
 	content: string;
 	createdTimestamp?: number;
 }
 
 export interface CurrentMessageLike {
 	id: string;
-	author: { id: string };
+	author: { id: string; bot?: boolean; username?: string };
+	webhookId?: string | null;
+	content?: string;
 	reference?: { messageId?: string } | null;
 }
 
@@ -67,23 +76,24 @@ export const deduplicateChannelMessages = <T extends ChannelMessageLike>(
 ): T[] => {
 	// Track which ChatMemory message indices have already matched a channel message
 	const consumedMemoryIndices = new Set<number>();
+	const currentSpeaker = getLogicalChannelSpeaker(currentMessage, clientUserId);
 
 	return recentMsgsChronological.filter((msg) => {
 		// 1. Never include the current user message being processed (it goes to Latest User Message)
 		if (msg.id === currentMessage.id) return false;
 
-		// 2. Messages from other guild members are never in ChatMemory (which is 1-on-1 between user and Seraphina).
-		// Always preserve other guild members' messages.
-		if (msg.author.id !== currentMessage.author.id && msg.author.id !== clientUserId) {
+		const msgSpeaker = getLogicalChannelSpeaker(msg, clientUserId);
+
+		// 2. Messages from other guild members (or other Minecraft players sharing a webhook) are never
+		// in ChatMemory (which is 1-on-1 between speaker and Seraphina). Always preserve them.
+		if (msgSpeaker.speakerKey !== currentSpeaker.speakerKey && msg.author.id !== clientUserId) {
 			return true;
 		}
 
-		// 3. Candidate message from current user or Seraphina:
-		const isUserMsg = msg.author.id === currentMessage.author.id;
+		// 3. Candidate message from current speaker or Seraphina:
+		const isUserMsg = msgSpeaker.speakerKey === currentSpeaker.speakerKey;
 		const expectedRole = isUserMsg ? "user" : "model";
-		const normalizedContent = isUserMsg
-			? msg.content.replace(/^s!/i, "").trim()
-			: msg.content.trim();
+		const normalizedContent = msgSpeaker.normalizedContent;
 
 		// 4. Check for an unconsumed matching turn in ChatMemory
 		let matchedIndex = -1;
@@ -138,11 +148,11 @@ export const formatChannelContext = <T extends ChannelMessageLike>(
 	return channelMsgs.length
 		? channelMsgs
 				.map((msg) => {
-					const speaker =
-						msg.author.id === clientUserId
-							? "Seraphina"
-							: msg.member?.displayName || msg.author.username || "Unknown";
-					return `${speaker} : ${msg.content.replace(/^s!/i, "").trim()}`;
+					const { displayName, normalizedContent } = getLogicalChannelSpeaker(
+						msg,
+						clientUserId,
+					);
+					return `${displayName} : ${normalizedContent}`;
 				})
 				.join("\n")
 		: "";
@@ -248,7 +258,13 @@ const execute = async (client: Client, message: Message) => {
 		)
 			return;
 
-		if (!msg.startsWith("s!") && !msg.startsWith("S!")) return;
+		// Never process Seraphina's own messages
+		if (client.user && message.author.id === client.user.id) return;
+
+		const isBotOrWebhook = Boolean(message.author.bot || message.webhookId);
+
+		// Fast path for normal human Discord users: ignore non-s! messages without config lookup
+		if (!isBotOrWebhook && !msg.startsWith("s!") && !msg.startsWith("S!")) return;
 
 		const guildConfig = await getCachedGuildConfig(guild.id);
 
@@ -256,13 +272,31 @@ const execute = async (client: Client, message: Message) => {
 
 		const { seraphinaMood } = guildConfig.moodConfig;
 
-		const userMsg = msg.slice(2).trim();
+		let effectiveUserId = message.author.id;
+		let userMsg = msg.slice(2).trim();
+		let isMinecraftBridge = false;
+
+		if (isBotOrWebhook) {
+			const mcConfig = resolveMinecraftConfig(guildConfig.minecraftConfig);
+			const mcMessage = resolveMinecraftDirectMessage(
+				message,
+				mcConfig,
+				client.user?.id,
+				client.user?.username,
+			);
+
+			if (!mcMessage) return;
+
+			effectiveUserId = mcMessage.actorId;
+			userMsg = mcMessage.userMsg;
+			isMinecraftBridge = true;
+		}
 		// console.log("Seraphina mood is : ", seraphinaMood);
 
-		// check if the message has images alongside content
-		const msg_attachments = Array.from(message.attachments.entries()).map(
-			([_, atch]) => atch,
-		);
+		// check if the message has images alongside content (normal Discord users only)
+		const msg_attachments = isMinecraftBridge
+			? []
+			: Array.from(message.attachments.entries()).map(([_, atch]) => atch);
 
 		// message contains an image, user is most likely asking for an analysis so do it
 		if (
@@ -283,8 +317,8 @@ const execute = async (client: Client, message: Message) => {
 			return;
 		}
 
-		// first check if it is a command query, if so generate a command query reply
-		if (getIntentScore(userMsg) > 5) {
+		// first check if it is a command query, if so generate a command query reply (normal Discord users only)
+		if (!isMinecraftBridge && getIntentScore(userMsg) > 5) {
 			// get command
 			const normalizedMsg = userMsg.toLowerCase().replace(/[^\w\s/]/g, "");
 			const command = matchCommand(normalizedMsg);
@@ -314,16 +348,16 @@ const execute = async (client: Client, message: Message) => {
 		const normalizedForCheck = retrievalQuery.toLowerCase().replace(/[^\w\s]/g, "").trim();
 		const isTrivial = TRIVIAL_GREETINGS.has(normalizedForCheck);
 
-		// parallelize ChatMemory read, memory retrieval (if non-empty and not trivial), and discord channel history fetch
+		// parallelize ChatMemory read, memory retrieval (normal Discord users only; Minecraft identities bypass long-term memory), and discord channel history fetch
 		const [userChats, pastMemories, recentMsgs] = await Promise.all([
 			ChatMemory.findOne({
-				userID: message.author.id,
+				userID: effectiveUserId,
 			}) as Promise<StoredChatMemory | null>,
-			!retrievalQuery || isTrivial
+			isMinecraftBridge || !retrievalQuery || isTrivial
 				? Promise.resolve("")
 				: retriveRelatedMemories(
 						retrievalQuery,
-						message.author.id,
+						effectiveUserId,
 					).catch((err) => {
 						console.error("Memory retrieval failed : ", err);
 						return "";
@@ -350,14 +384,25 @@ const execute = async (client: Client, message: Message) => {
 		// generate normal reply with convo prompt, reusing existing ChatMemory lookup result (including explicit null)
 		const seraphinaReply = await generateSeraphinaConvoReply(
 			seraphinaMood,
-			message.author.id,
+			effectiveUserId,
 			userMsg,
 			pastMemories,
 			channelContext,
 			userChats ?? null,
 		);
 
-		await channel.send({ content: seraphinaReply });
+		const replyToSend = isMinecraftBridge
+			? sanitizeMinecraftDirectReply(seraphinaReply)
+			: seraphinaReply;
+
+		if (replyToSend) {
+			await channel.send({ content: replyToSend });
+		}
+
+		// Minecraft identities are username-based and unauthenticated: never enqueue cognition or persist long-term memories
+		if (isMinecraftBridge) {
+			return;
+		}
 
 		if (!shouldQueueCognition(userMsg, seraphinaReply, isTrivial)) {
 			return;

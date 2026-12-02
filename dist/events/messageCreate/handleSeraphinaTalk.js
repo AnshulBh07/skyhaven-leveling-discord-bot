@@ -22,6 +22,8 @@ const seraphinaImageAnalysis_1 = require("../../utils/LLMUtils/seraphinaImageAna
 const chatMemorySchema_1 = __importDefault(require("../../models/chatMemorySchema"));
 const retrieveMemories_1 = require("../../cognition/vector/retrieveMemories");
 const cognitionQueue_1 = require("../../cognition/queues.ts/cognitionQueue");
+const minecraft_1 = require("../../commands/moderation/subcommands/minecraft");
+const minecraftBridgeUtils_1 = require("../../utils/minecraftBridgeUtils");
 // Flow for cognition and reply is given below, we try to simulate human thinking
 // message
 // ↓
@@ -46,21 +48,21 @@ exports.MAX_TIMESTAMP_DELTA_MS = 10 * 60 * 1000;
 const deduplicateChannelMessages = (recentMsgsChronological, currentMessage, clientUserId, memoryMessages) => {
     // Track which ChatMemory message indices have already matched a channel message
     const consumedMemoryIndices = new Set();
+    const currentSpeaker = (0, minecraftBridgeUtils_1.getLogicalChannelSpeaker)(currentMessage, clientUserId);
     return recentMsgsChronological.filter((msg) => {
         // 1. Never include the current user message being processed (it goes to Latest User Message)
         if (msg.id === currentMessage.id)
             return false;
-        // 2. Messages from other guild members are never in ChatMemory (which is 1-on-1 between user and Seraphina).
-        // Always preserve other guild members' messages.
-        if (msg.author.id !== currentMessage.author.id && msg.author.id !== clientUserId) {
+        const msgSpeaker = (0, minecraftBridgeUtils_1.getLogicalChannelSpeaker)(msg, clientUserId);
+        // 2. Messages from other guild members (or other Minecraft players sharing a webhook) are never
+        // in ChatMemory (which is 1-on-1 between speaker and Seraphina). Always preserve them.
+        if (msgSpeaker.speakerKey !== currentSpeaker.speakerKey && msg.author.id !== clientUserId) {
             return true;
         }
-        // 3. Candidate message from current user or Seraphina:
-        const isUserMsg = msg.author.id === currentMessage.author.id;
+        // 3. Candidate message from current speaker or Seraphina:
+        const isUserMsg = msgSpeaker.speakerKey === currentSpeaker.speakerKey;
         const expectedRole = isUserMsg ? "user" : "model";
-        const normalizedContent = isUserMsg
-            ? msg.content.replace(/^s!/i, "").trim()
-            : msg.content.trim();
+        const normalizedContent = msgSpeaker.normalizedContent;
         // 4. Check for an unconsumed matching turn in ChatMemory
         let matchedIndex = -1;
         for (let i = 0; i < memoryMessages.length; i++) {
@@ -106,11 +108,8 @@ const formatChannelContext = (channelMsgs, clientUserId) => {
     return channelMsgs.length
         ? channelMsgs
             .map((msg) => {
-            var _a;
-            const speaker = msg.author.id === clientUserId
-                ? "Seraphina"
-                : ((_a = msg.member) === null || _a === void 0 ? void 0 : _a.displayName) || msg.author.username || "Unknown";
-            return `${speaker} : ${msg.content.replace(/^s!/i, "").trim()}`;
+            const { displayName, normalizedContent } = (0, minecraftBridgeUtils_1.getLogicalChannelSpeaker)(msg, clientUserId);
+            return `${displayName} : ${normalizedContent}`;
         })
             .join("\n")
         : "";
@@ -184,7 +183,7 @@ const shouldQueueCognition = (userMsg, seraphinaReply, isTrivial) => {
 };
 exports.shouldQueueCognition = shouldQueueCognition;
 const execute = (client, message) => __awaiter(void 0, void 0, void 0, function* () {
-    var _a, _b;
+    var _a, _b, _c, _d;
     try {
         const guild = message.guild;
         const channel = message.channel;
@@ -194,16 +193,34 @@ const execute = (client, message) => __awaiter(void 0, void 0, void 0, function*
             channel.type != discord_js_1.ChannelType.GuildText ||
             !message.content.length)
             return;
-        if (!msg.startsWith("s!") && !msg.startsWith("S!"))
+        // Never process Seraphina's own messages
+        if (client.user && message.author.id === client.user.id)
+            return;
+        const isBotOrWebhook = Boolean(message.author.bot || message.webhookId);
+        // Fast path for normal human Discord users: ignore non-s! messages without config lookup
+        if (!isBotOrWebhook && !msg.startsWith("s!") && !msg.startsWith("S!"))
             return;
         const guildConfig = yield (0, configCache_1.getCachedGuildConfig)(guild.id);
         if (!guildConfig)
             return;
         const { seraphinaMood } = guildConfig.moodConfig;
-        const userMsg = msg.slice(2).trim();
+        let effectiveUserId = message.author.id;
+        let userMsg = msg.slice(2).trim();
+        let isMinecraftBridge = false;
+        if (isBotOrWebhook) {
+            const mcConfig = (0, minecraft_1.resolveMinecraftConfig)(guildConfig.minecraftConfig);
+            const mcMessage = (0, minecraftBridgeUtils_1.resolveMinecraftDirectMessage)(message, mcConfig, (_a = client.user) === null || _a === void 0 ? void 0 : _a.id, (_b = client.user) === null || _b === void 0 ? void 0 : _b.username);
+            if (!mcMessage)
+                return;
+            effectiveUserId = mcMessage.actorId;
+            userMsg = mcMessage.userMsg;
+            isMinecraftBridge = true;
+        }
         // console.log("Seraphina mood is : ", seraphinaMood);
-        // check if the message has images alongside content
-        const msg_attachments = Array.from(message.attachments.entries()).map(([_, atch]) => atch);
+        // check if the message has images alongside content (normal Discord users only)
+        const msg_attachments = isMinecraftBridge
+            ? []
+            : Array.from(message.attachments.entries()).map(([_, atch]) => atch);
         // message contains an image, user is most likely asking for an analysis so do it
         if (msg_attachments.length &&
             msg_attachments.every((attachment) => { var _a; return (_a = attachment.contentType) === null || _a === void 0 ? void 0 : _a.includes("image/"); })) {
@@ -212,8 +229,8 @@ const execute = (client, message) => __awaiter(void 0, void 0, void 0, function*
             yield channel.send({ content: imageAnalysisResult });
             return;
         }
-        // first check if it is a command query, if so generate a command query reply
-        if ((0, commandKnowledgeBaseUtils_1.getIntentScore)(userMsg) > 5) {
+        // first check if it is a command query, if so generate a command query reply (normal Discord users only)
+        if (!isMinecraftBridge && (0, commandKnowledgeBaseUtils_1.getIntentScore)(userMsg) > 5) {
             // get command
             const normalizedMsg = userMsg.toLowerCase().replace(/[^\w\s/]/g, "");
             const command = (0, commandKnowledgeBaseUtils_1.matchCommand)(normalizedMsg);
@@ -231,14 +248,14 @@ const execute = (client, message) => __awaiter(void 0, void 0, void 0, function*
         // Check if message is a trivial greeting/acknowledgment to skip expensive memory embedding & search
         const normalizedForCheck = retrievalQuery.toLowerCase().replace(/[^\w\s]/g, "").trim();
         const isTrivial = TRIVIAL_GREETINGS.has(normalizedForCheck);
-        // parallelize ChatMemory read, memory retrieval (if non-empty and not trivial), and discord channel history fetch
+        // parallelize ChatMemory read, memory retrieval (normal Discord users only; Minecraft identities bypass long-term memory), and discord channel history fetch
         const [userChats, pastMemories, recentMsgs] = yield Promise.all([
             chatMemorySchema_1.default.findOne({
-                userID: message.author.id,
+                userID: effectiveUserId,
             }),
-            !retrievalQuery || isTrivial
+            isMinecraftBridge || !retrievalQuery || isTrivial
                 ? Promise.resolve("")
-                : (0, retrieveMemories_1.retriveRelatedMemories)(retrievalQuery, message.author.id).catch((err) => {
+                : (0, retrieveMemories_1.retriveRelatedMemories)(retrievalQuery, effectiveUserId).catch((err) => {
                     console.error("Memory retrieval failed : ", err);
                     return "";
                 }),
@@ -248,11 +265,20 @@ const execute = (client, message) => __awaiter(void 0, void 0, void 0, function*
         // ChatMemory.history in generateSeraphinaConvoReply. Filter out only messages that are
         // demonstrably present in userChats.messages, accounting for role, occurrences, and timestamps.
         const chronologicalRecentMsgs = Array.from(recentMsgs.values()).reverse();
-        const dedupedChannelMsgs = (0, exports.deduplicateChannelMessages)(chronologicalRecentMsgs, message, ((_a = client.user) === null || _a === void 0 ? void 0 : _a.id) || "", (userChats === null || userChats === void 0 ? void 0 : userChats.messages) || []);
-        const channelContext = (0, exports.formatChannelContext)(dedupedChannelMsgs, ((_b = client.user) === null || _b === void 0 ? void 0 : _b.id) || "");
+        const dedupedChannelMsgs = (0, exports.deduplicateChannelMessages)(chronologicalRecentMsgs, message, ((_c = client.user) === null || _c === void 0 ? void 0 : _c.id) || "", (userChats === null || userChats === void 0 ? void 0 : userChats.messages) || []);
+        const channelContext = (0, exports.formatChannelContext)(dedupedChannelMsgs, ((_d = client.user) === null || _d === void 0 ? void 0 : _d.id) || "");
         // generate normal reply with convo prompt, reusing existing ChatMemory lookup result (including explicit null)
-        const seraphinaReply = yield (0, generateSeraphinaConvoReply_1.generateSeraphinaConvoReply)(seraphinaMood, message.author.id, userMsg, pastMemories, channelContext, userChats !== null && userChats !== void 0 ? userChats : null);
-        yield channel.send({ content: seraphinaReply });
+        const seraphinaReply = yield (0, generateSeraphinaConvoReply_1.generateSeraphinaConvoReply)(seraphinaMood, effectiveUserId, userMsg, pastMemories, channelContext, userChats !== null && userChats !== void 0 ? userChats : null);
+        const replyToSend = isMinecraftBridge
+            ? (0, minecraftBridgeUtils_1.sanitizeMinecraftDirectReply)(seraphinaReply)
+            : seraphinaReply;
+        if (replyToSend) {
+            yield channel.send({ content: replyToSend });
+        }
+        // Minecraft identities are username-based and unauthenticated: never enqueue cognition or persist long-term memories
+        if (isMinecraftBridge) {
+            return;
+        }
         if (!(0, exports.shouldQueueCognition)(userMsg, seraphinaReply, isTrivial)) {
             return;
         }

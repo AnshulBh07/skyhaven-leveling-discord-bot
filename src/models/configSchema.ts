@@ -159,6 +159,25 @@ const MoodSchema = new Schema(
 	{ timestamps: true, _id: false, _v: false },
 );
 
+const MinecraftConfig = new Schema(
+	{
+		enabled: { type: Boolean, default: false },
+		channelID: { type: String, default: "" },
+		webhookID: { type: String, default: "" },
+		bridgeBotID: { type: String, default: "" },
+		achievementCommentaryEnabled: { type: Boolean, default: false },
+		achievementCommentaryProbability: {
+			type: Number,
+			default: 0.25,
+			min: 0,
+			max: 1,
+		},
+		globalCooldownSeconds: { type: Number, default: 120, min: 0 },
+		perPlayerCooldownSeconds: { type: Number, default: 600, min: 0 },
+	},
+	{ timestamps: false, _id: false, _v: false },
+);
+
 const ConfigSchema = new Schema(
 	{
 		serverID: { type: String, required: true, unique: true, default: "" },
@@ -175,6 +194,7 @@ const ConfigSchema = new Schema(
 		raidConfig: { type: RaidConfig, required: true },
 		communitySupportConfig: { type: CommunitySupportConfig, required: true },
 		moodConfig: { type: MoodSchema, required: true },
+		minecraftConfig: { type: MinecraftConfig, default: () => ({}) },
 		bannedUsers: { type: [BanSchema], default: [] },
 		kickedUsers: { type: [KickSchema], default: [] },
 		users: [

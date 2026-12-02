@@ -134,6 +134,16 @@ const execute = (client) => __awaiter(void 0, void 0, void 0, function* () {
                 moodConfig: {
                     seraphinaMood: "serene",
                 },
+                minecraftConfig: {
+                    enabled: false,
+                    channelID: "",
+                    webhookID: "",
+                    bridgeBotID: "",
+                    achievementCommentaryEnabled: false,
+                    achievementCommentaryProbability: 0.25,
+                    globalCooldownSeconds: 120,
+                    perPlayerCooldownSeconds: 600,
+                },
                 bannedUsers: [],
                 kickedUsers: [],
                 users: [],

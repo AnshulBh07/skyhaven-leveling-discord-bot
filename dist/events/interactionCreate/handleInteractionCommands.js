@@ -63,6 +63,7 @@ const execute = (client, interaction) => __awaiter(void 0, void 0, void 0, funct
                 "setup",
                 "farewell-channel",
                 "welcome-channel",
+                "minecraft",
             ],
         };
         const cmd = interaction.commandName;

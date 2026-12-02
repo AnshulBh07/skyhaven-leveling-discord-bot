@@ -20,6 +20,10 @@ const execute = (client, message) => __awaiter(void 0, void 0, void 0, function*
         const guild = message.guild;
         if (!msg.startsWith("t!") && !msg.startsWith("T!"))
             return;
+        if ((client.user && message.author.id === client.user.id) ||
+            message.author.bot ||
+            message.webhookId)
+            return;
         if (!guild || !channel || channel.type !== discord_js_1.ChannelType.GuildText)
             return;
         const guildConfig = yield (0, configCache_1.getCachedGuildConfig)(guild.id);

@@ -61,6 +61,7 @@ const execute = async (client: Client, interaction: Interaction) => {
         "setup",
         "farewell-channel",
         "welcome-channel",
+        "minecraft",
       ],
     };
 
