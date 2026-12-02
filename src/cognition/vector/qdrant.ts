@@ -73,13 +73,15 @@ export const insertVector = async (
 export const deleteVector = async (
 	collectionName: string,
 	vectorID: string,
-) => {
+): Promise<boolean> => {
 	try {
 		await qdrant.delete(collectionName, {
 			points: [vectorID],
 		});
+		return true;
 	} catch (err) {
 		console.error("Error while deleting vector point from qdrant : ", err);
+		return false;
 	}
 };
 

@@ -20,19 +20,19 @@ export const episodicMemorySchema = z.object({
 	emotionalTone: z.string(),
 
 	emotions: z.object({
-		curiosity: z.number().min(0).max(1).optional(),
+		curiosity: z.number().min(0).max(1).nullable().optional(),
 
-		warmth: z.number().min(0).max(1).optional(),
+		warmth: z.number().min(0).max(1).nullable().optional(),
 
-		sadness: z.number().min(0).max(1).optional(),
+		sadness: z.number().min(0).max(1).nullable().optional(),
 
-		concern: z.number().min(0).max(1).optional(),
+		concern: z.number().min(0).max(1).nullable().optional(),
 
-		attachment: z.number().min(0).max(1).optional(),
+		attachment: z.number().min(0).max(1).nullable().optional(),
 
-		admiration: z.number().min(0).max(1).optional(),
+		admiration: z.number().min(0).max(1).nullable().optional(),
 
-		existentialWeight: z.number().min(0).max(1).optional(),
+		existentialWeight: z.number().min(0).max(1).nullable().optional(),
 	}),
 
 	emotionalIntensity: z.number().min(0).max(1),

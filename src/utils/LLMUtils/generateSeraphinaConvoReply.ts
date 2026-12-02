@@ -1,8 +1,13 @@
 import ChatMemory from "../../models/chatMemorySchema";
+import {
+	appendChatMemoryTurn,
+	CHAT_MEMORY_MAX_HISTORY,
+	sanitizeChatHistory,
+} from "../chatMemoryUtils";
 import { moodType } from "../interfaces";
 import { aiModel, conversationSystemPrompt, genAI } from "./seraphinaPrompt";
 // Correct import: GoogleGenerativeAI, not GoogleGenAI
-import { Content, HarmBlockThreshold, HarmCategory } from "@google/genai";
+import { HarmBlockThreshold, HarmCategory } from "@google/genai";
 
 interface GeminiResponse {
 	candidates: Array<{
@@ -12,7 +17,10 @@ interface GeminiResponse {
 	}>;
 }
 
-const MAX_HISTORY = 10;
+const MAX_HISTORY = CHAT_MEMORY_MAX_HISTORY;
+
+export const CONVO_FALLBACK_REPLY =
+	"⚠️ Seraphina fell out of sync with the divine stream. Try again shortly.";
 
 export const moodStyles: Record<moodType, string> = {
 	serene: `
@@ -149,9 +157,10 @@ export const generateSeraphinaConvoReply = async (
 ) => {
 	try {
 		const memory =
-			existingMemory ||
-			(await ChatMemory.findOne({ userID: userId })) ||
-			new ChatMemory({ userID: userId, messages: [] });
+			existingMemory !== undefined
+				? existingMemory
+				: await ChatMemory.findOne({ userID: userId });
+		const userTimeStamp = Date.now();
 
 		// Construct the system instruction based on mood and user ID
 		const fullSystemPrompt = conversationSystemPrompt
@@ -161,20 +170,10 @@ export const generateSeraphinaConvoReply = async (
 
 		const chat = genAI.chats.create({
 			model: aiModel,
-			history: memory.messages.map((msg: any) => ({
-				role: msg.role === "user" ? "user" : "model",
-				parts: [
-					{
-						text: msg.content,
-					},
-				],
-			})) as Content[],
+			history: sanitizeChatHistory(memory?.messages),
 			// Apply system instruction and safety settings here
 			config: {
 				temperature: 0.7,
-				thinkingConfig: {
-					thinkingBudget: 0,
-				},
 
 				safetySettings: [
 					{
@@ -226,32 +225,21 @@ export const generateSeraphinaConvoReply = async (
 
 		const reply = result.text;
 
-		if (!reply)
-			return "⚠️ Seraphina fell out of sync with the divine stream. Try again shortly.";
+		if (!reply || !reply.trim())
+			return CONVO_FALLBACK_REPLY;
 
-		memory.messages.push({
-			role: "user",
-			content: userInput,
-		});
-
-		memory.messages.push({
-			role: "model",
-			content: reply,
-		});
-
-		if (memory.messages.length > MAX_HISTORY) {
-			memory.messages.splice(
-				0,
-
-				memory.messages.length - MAX_HISTORY,
-			);
-		}
-
-		await memory.save();
+		await appendChatMemoryTurn(
+			userId,
+			userInput,
+			reply,
+			userTimeStamp,
+			Date.now(),
+			MAX_HISTORY,
+		);
 
 		return reply;
 	} catch (err) {
 		console.error("Error generating Seraphina conversation reply:", err);
-		return "⚠️ Seraphina fell out of sync with the divine stream. Try again shortly.";
+		return CONVO_FALLBACK_REPLY;
 	}
 };

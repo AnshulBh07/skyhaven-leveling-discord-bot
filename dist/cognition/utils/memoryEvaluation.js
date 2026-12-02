@@ -15,6 +15,7 @@ const inferMemoryEvaluation_1 = require("../zodValidation/inferMemoryEvaluation"
 const seraphinaCognitionPrompts_1 = require("./seraphinaCognitionPrompts");
 const openai_1 = require("./openai");
 const evaluateMemory = (interaction) => __awaiter(void 0, void 0, void 0, function* () {
+    var _a;
     try {
         const response = yield openai_1.openai.responses.parse({
             model: openai_1.openaiModel,
@@ -24,6 +25,12 @@ const evaluateMemory = (interaction) => __awaiter(void 0, void 0, void 0, functi
                 format: (0, zod_mjs_1.zodTextFormat)(inferMemoryEvaluation_1.memoryEvaluationSchema, "memory_evaluation"),
             },
         });
+        if (response.status === "incomplete") {
+            console.warn("Memory evaluation response incomplete; skipping:", {
+                reason: (_a = response.incomplete_details) === null || _a === void 0 ? void 0 : _a.reason,
+            });
+            return undefined;
+        }
         return response.output_parsed || undefined;
     }
     catch (err) {

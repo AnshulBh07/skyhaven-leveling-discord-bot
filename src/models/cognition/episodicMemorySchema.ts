@@ -83,6 +83,7 @@ const EpisodicMemorySchema = new Schema(
 );
 
 EpisodicMemorySchema.index({ vector_embed_id: 1 });
+EpisodicMemorySchema.index({ user_id: 1, vector_embed_id: 1 });
 
 const EpisodicMemoryModel = mongoose.model(
 	"EpisodicMemoryModel",

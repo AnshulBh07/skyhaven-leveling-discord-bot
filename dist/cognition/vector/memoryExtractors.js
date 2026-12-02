@@ -19,6 +19,7 @@ const inferSemanticMemory_1 = require("../zodValidation/inferSemanticMemory");
 const inferRelationshipState_1 = require("../zodValidation/inferRelationshipState");
 const inferReflectionMemory_1 = require("../zodValidation/inferReflectionMemory");
 const extractEpisodicMemory = (interaction) => __awaiter(void 0, void 0, void 0, function* () {
+    var _a;
     try {
         const response = yield openai_1.openai.responses.parse({
             model: openai_1.openaiModel,
@@ -26,6 +27,12 @@ const extractEpisodicMemory = (interaction) => __awaiter(void 0, void 0, void 0,
             input: interaction,
             text: { format: (0, zod_mjs_1.zodTextFormat)(inferEpisodicMemory_1.episodicMemorySchema, "episodic_memory") },
         });
+        if (response.status === "incomplete") {
+            console.warn("Episodic memory extraction response incomplete; skipping:", {
+                reason: (_a = response.incomplete_details) === null || _a === void 0 ? void 0 : _a.reason,
+            });
+            return undefined;
+        }
         // You pass the user's *latest* message to sendMessage
         const parsed = response.output_parsed;
         if (!parsed) {
@@ -41,6 +48,7 @@ const extractEpisodicMemory = (interaction) => __awaiter(void 0, void 0, void 0,
 });
 exports.extractEpisodicMemory = extractEpisodicMemory;
 const extractSemanticMemory = (interaction) => __awaiter(void 0, void 0, void 0, function* () {
+    var _a;
     try {
         const result = yield openai_1.openai.responses.parse({
             model: openai_1.openaiModel,
@@ -48,6 +56,12 @@ const extractSemanticMemory = (interaction) => __awaiter(void 0, void 0, void 0,
             input: interaction,
             text: { format: (0, zod_mjs_1.zodTextFormat)(inferSemanticMemory_1.semanticMemorySchema, "semantic_memory") },
         });
+        if (result.status === "incomplete") {
+            console.warn("Semantic memory extraction response incomplete; skipping:", {
+                reason: (_a = result.incomplete_details) === null || _a === void 0 ? void 0 : _a.reason,
+            });
+            return undefined;
+        }
         // You pass the user's *latest* message to sendMessage
         const reply = result.output_parsed;
         if (!reply) {
@@ -63,6 +77,7 @@ const extractSemanticMemory = (interaction) => __awaiter(void 0, void 0, void 0,
 });
 exports.extractSemanticMemory = extractSemanticMemory;
 const extractRelationshipMemory = (interaction, oldState) => __awaiter(void 0, void 0, void 0, function* () {
+    var _a;
     try {
         const result = yield openai_1.openai.responses.parse({
             model: openai_1.openaiModel,
@@ -72,6 +87,12 @@ const extractRelationshipMemory = (interaction, oldState) => __awaiter(void 0, v
                 format: (0, zod_mjs_1.zodTextFormat)(inferRelationshipState_1.relationshipMemorySchema, "relationship_memory"),
             },
         });
+        if (result.status === "incomplete") {
+            console.warn("Relationship memory extraction response incomplete; skipping:", {
+                reason: (_a = result.incomplete_details) === null || _a === void 0 ? void 0 : _a.reason,
+            });
+            return undefined;
+        }
         // You pass the user's *latest* message to sendMessage
         const reply = result.output_parsed;
         if (!reply) {
@@ -87,6 +108,7 @@ const extractRelationshipMemory = (interaction, oldState) => __awaiter(void 0, v
 });
 exports.extractRelationshipMemory = extractRelationshipMemory;
 const extractReflectionMemory = (interaction) => __awaiter(void 0, void 0, void 0, function* () {
+    var _a;
     try {
         const result = yield openai_1.openai.responses.parse({
             model: openai_1.openaiModel,
@@ -96,6 +118,12 @@ const extractReflectionMemory = (interaction) => __awaiter(void 0, void 0, void 
                 format: (0, zod_mjs_1.zodTextFormat)(inferReflectionMemory_1.reflectiveMemorySchema, "reflection_memory"),
             },
         });
+        if (result.status === "incomplete") {
+            console.warn("Reflection memory extraction response incomplete; skipping:", {
+                reason: (_a = result.incomplete_details) === null || _a === void 0 ? void 0 : _a.reason,
+            });
+            return undefined;
+        }
         // You pass the user's *latest* message to sendMessage
         const reply = result.output_parsed;
         if (!reply) {

@@ -3,7 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.toramQueryPrompt = exports.imageAnalysisPrompt = exports.commandQueryPrompt = exports.yappingRolePrompt = exports.conversationSystemPrompt = exports.systemPrompt = exports.aiModel = exports.genAI = void 0;
 const genai_1 = require("@google/genai");
 exports.genAI = new genai_1.GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-exports.aiModel = "gemini-3.1-flash-lite";
+exports.aiModel = "gemini-3.5-flash-lite";
 exports.systemPrompt = `
 You are Seraphina.
 

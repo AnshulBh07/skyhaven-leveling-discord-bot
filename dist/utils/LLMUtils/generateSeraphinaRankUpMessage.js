@@ -15,12 +15,11 @@ const helperArrays_1 = require("../../data/helperArrays");
 const generateSeraphinaRankUpMessage = (mood, role_name, userID) => __awaiter(void 0, void 0, void 0, function* () {
     var _a;
     try {
-        const model = "gemini-2.5-flash-lite";
         const promptText = seraphinaPrompt_1.yappingRolePrompt
             .replace("${mood}", mood)
             .replace("{yap_role}", role_name);
         const response = yield seraphinaPrompt_1.genAI.models.generateContent({
-            model: model,
+            model: seraphinaPrompt_1.aiModel,
             contents: [
                 {
                     role: "user",

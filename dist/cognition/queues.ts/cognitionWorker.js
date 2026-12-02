@@ -24,7 +24,7 @@ const processQueue = () => __awaiter(void 0, void 0, void 0, function* () {
                 break;
             try {
                 console.log(`🧠 Processing cognition job ${job.id}`);
-                yield (0, runCognition_1.runCognition)(job.interaction, job.userId);
+                yield (0, runCognition_1.runCognition)(job.interaction, job.userId, job.id);
             }
             catch (err) {
                 console.error(`Cognition failed, skipping job ${job.id} : `, err);

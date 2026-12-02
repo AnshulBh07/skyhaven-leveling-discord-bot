@@ -15,7 +15,7 @@ export const processQueue = async () => {
 
 			try {
 				console.log(`🧠 Processing cognition job ${job.id}`);
-				await runCognition(job.interaction, job.userId);
+				await runCognition(job.interaction, job.userId, job.id);
 			} catch (err) {
 				console.error(`Cognition failed, skipping job ${job.id} : `, err);
 			}

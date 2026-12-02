@@ -26,11 +26,11 @@ flowchart TD
     end
 
     subgraph AIAndCognition["AI & Cognitive Pipeline"]
-        GeminiService["Google Gemini 2.5 Flash\n(Chat reply, Toram query, Vision)"]
+        GeminiService["Google Gemini 3.5 Flash-Lite\n(Chat reply, Toram query, Vision)"]
         CognitionQueue["In-Memory Cognition Queue\n(src/cognition/queues.ts/cognitionQueue.ts)"]
         CognitionWorker["Cognition Worker (Cron 5m)\n(src/cognition/queues.ts/cognitionWorker.ts)"]
         MemoryExtractors["OpenAI Memory Extractors\n(Episodic, Semantic, Relationship, Reflection)"]
-        EmbeddingEngine["Gemini text-embedding-004\n(768-dimensional vectors)"]
+        EmbeddingEngine["Gemini gemini-embedding-001\n(768-dimensional vectors)"]
     end
 
     subgraph PersistenceLayer["Data Persistence"]
@@ -163,7 +163,7 @@ Primary operational store managing relational entities and structured memories:
   * `ReflectiveMemorySchema`: Seraphina's introspective reflections.
 
 ### Qdrant Vector Database
-Qdrant manages vector embeddings ($768$-dimensional vectors generated via Gemini `text-embedding-004`):
+Qdrant manages vector embeddings ($768$-dimensional vectors generated via Gemini `gemini-embedding-001`):
 * `episodic_memories`: Vectorized episodic summaries filtered by payload `{ userID, type: "episodic" }`.
 * `semantic_memories`: Vectorized beliefs/truths filtered by payload `{ userID, type: "semantic" }`.
 * Payloads store a foreign reference `vector_embed_id` linking the vector point back to MongoDB documents.

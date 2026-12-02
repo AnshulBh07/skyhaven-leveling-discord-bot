@@ -74,9 +74,11 @@ const deleteVector = (collectionName, vectorID) => __awaiter(void 0, void 0, voi
         yield exports.qdrant.delete(collectionName, {
             points: [vectorID],
         });
+        return true;
     }
     catch (err) {
         console.error("Error while deleting vector point from qdrant : ", err);
+        return false;
     }
 });
 exports.deleteVector = deleteVector;

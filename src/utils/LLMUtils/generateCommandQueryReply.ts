@@ -1,5 +1,10 @@
 import { HarmBlockThreshold, HarmCategory } from "@google/genai";
 import ChatMemory from "../../models/chatMemorySchema";
+import {
+	appendChatMemoryTurn,
+	CHAT_MEMORY_MAX_HISTORY,
+	sanitizeChatHistory,
+} from "../chatMemoryUtils";
 import { CommandEntry, ICommandQueryInput, moodType } from "../interfaces";
 import { aiModel, commandQueryPrompt, genAI } from "./seraphinaPrompt";
 
@@ -14,7 +19,7 @@ const getFinalPrompt = (input: ICommandQueryInput, prompt: string) => {
 	return newPrompt;
 };
 
-const MAX_HISTORY = 20;
+const MAX_HISTORY = CHAT_MEMORY_MAX_HISTORY;
 
 export const generateCommandQueryReply = async (
 	msg: string,
@@ -39,31 +44,15 @@ export const generateCommandQueryReply = async (
 
 		// console.log("final prompt is : ", finalPrompt);
 
-		const memory =
-			(await ChatMemory.findOne({ userID: userID })) ||
-			new ChatMemory({ userID: userID, messages: [] });
-
-		// Add user input to memory *before* sending to Gemini
-		memory.messages.push({ role: "user", content: msg });
-
-		if (memory.messages.length > MAX_HISTORY) {
-			memory.messages.splice(0, memory.messages.length - MAX_HISTORY);
-		}
+		const memory = await ChatMemory.findOne({ userID: userID });
+		const userTimeStamp = Date.now();
 
 		const chat = genAI.chats.create({
 			model: aiModel,
-			history: [
-				...memory.messages.map((msg) => ({
-					role: msg.role === "user" ? "user" : "model",
-					parts: [{ text: msg.content ?? "" }],
-				})),
-			],
+			history: sanitizeChatHistory(memory?.messages),
 			// Apply system instruction and safety settings here
 			config: {
 				temperature: 0.85,
-				thinkingConfig: {
-					thinkingBudget: 0,
-				},
 
 				safetySettings: [
 					{
@@ -94,18 +83,17 @@ export const generateCommandQueryReply = async (
 		const result = await chat.sendMessage({ message: msg });
 		const reply = result.text;
 
-		if (!reply)
+		if (!reply || !reply.trim())
 			return "⚠️ Seraphina fell out of sync with the divine stream. Try again shortly.";
 
-		// Add model's reply to memory
-		memory.messages.push({ role: "model", content: reply });
-
-		// Re-check history length after adding model's response
-		if (memory.messages.length > MAX_HISTORY) {
-			memory.messages.splice(0, memory.messages.length - MAX_HISTORY);
-		}
-
-		await memory.save();
+		await appendChatMemoryTurn(
+			userID,
+			msg,
+			reply,
+			userTimeStamp,
+			Date.now(),
+			MAX_HISTORY,
+		);
 
 		return reply;
 	} catch (err) {

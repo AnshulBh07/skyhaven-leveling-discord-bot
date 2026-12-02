@@ -546,6 +546,6 @@ export interface StoredChatMemory {
 	messages: {
 		role: string;
 		content: string;
-		timestamp: number;
+		timeStamp: number;
 	}[];
 }

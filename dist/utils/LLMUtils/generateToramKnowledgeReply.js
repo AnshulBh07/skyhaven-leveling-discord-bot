@@ -14,18 +14,11 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.generateToramReply = void 0;
 const genai_1 = require("@google/genai");
-const chatMemorySchema_1 = __importDefault(require("../../models/chatMemorySchema"));
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
 const seraphinaPrompt_1 = require("./seraphinaPrompt");
-const MAX_HISTORY = 20;
 const generateToramReply = (userID, mood, msg, document) => __awaiter(void 0, void 0, void 0, function* () {
     try {
-        const memory = (yield chatMemorySchema_1.default.findOne({ userID: userID })) ||
-            new chatMemorySchema_1.default({ userID: userID, messages: [] });
-        if (memory.messages.length > MAX_HISTORY) {
-            memory.messages.splice(0, memory.messages.length - MAX_HISTORY);
-        }
         // get document from pdf files folder
         const pdfFile = fs_1.default.readFileSync(path_1.default.join(__dirname, "../..", `data/guides/${document ? document.name : `complete_guide`}.pdf`));
         const reply = yield seraphinaPrompt_1.genAI.models.generateContent({
@@ -66,13 +59,6 @@ const generateToramReply = (userID, mood, msg, document) => __awaiter(void 0, vo
         });
         if (!reply.text)
             return "Hmm... I couldn't analyze that inquiry, Is everything good with your image??";
-        // Add model's reply to memory
-        memory.messages.push({ role: "model", content: reply.text });
-        // Re-check history length after adding model's response
-        if (memory.messages.length > MAX_HISTORY) {
-            memory.messages.splice(0, memory.messages.length - MAX_HISTORY);
-        }
-        yield memory.save();
         return reply.text;
     }
     catch (err) {

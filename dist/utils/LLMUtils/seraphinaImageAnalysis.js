@@ -16,7 +16,7 @@ exports.seraphinaAnalyzeImage = void 0;
 const axios_1 = __importDefault(require("axios"));
 const genai_1 = require("@google/genai");
 const seraphinaPrompt_1 = require("./seraphinaPrompt");
-const chatMemorySchema_1 = __importDefault(require("../../models/chatMemorySchema"));
+const chatMemoryUtils_1 = require("../chatMemoryUtils");
 // we need to convert the image to bytes
 const convertToBytes = (url) => __awaiter(void 0, void 0, void 0, function* () {
     try {
@@ -28,17 +28,11 @@ const convertToBytes = (url) => __awaiter(void 0, void 0, void 0, function* () {
         console.error("Error converting image to base64 : ", err);
     }
 });
-const MAX_HISTORY = 20;
+const MAX_HISTORY = chatMemoryUtils_1.CHAT_MEMORY_MAX_HISTORY;
 const seraphinaAnalyzeImage = (userId, attachment, msg, mood) => __awaiter(void 0, void 0, void 0, function* () {
     var _a;
     try {
-        const memory = (yield chatMemorySchema_1.default.findOne({ userID: userId })) ||
-            new chatMemorySchema_1.default({ userID: userId, messages: [] });
-        // Add user input to memory *before* sending to Gemini
-        memory.messages.push({ role: "user", content: msg });
-        if (memory.messages.length > MAX_HISTORY) {
-            memory.messages.splice(0, memory.messages.length - MAX_HISTORY);
-        }
+        const userTimeStamp = Date.now();
         const base64EncodedImage = yield convertToBytes(attachment.url);
         if (!base64EncodedImage) {
             return "Hmm... I couldn't retrieve that image. Perhaps it vanished into the void before I could glimpse it. Try uploading it again, mortal.";
@@ -79,15 +73,10 @@ const seraphinaAnalyzeImage = (userId, attachment, msg, mood) => __awaiter(void 
                 ],
             },
         });
-        if (!reply.text)
+        if (!reply.text || !reply.text.trim())
             return "Hmm... I couldn't analyze that image, Is everything good with your image??";
-        // Add model's reply to memory
-        memory.messages.push({ role: "model", content: reply.text });
-        // Re-check history length after adding model's response
-        if (memory.messages.length > MAX_HISTORY) {
-            memory.messages.splice(0, memory.messages.length - MAX_HISTORY);
-        }
-        yield memory.save();
+        const userContent = msg.trim() || "[Shared an image]";
+        yield (0, chatMemoryUtils_1.appendChatMemoryTurn)(userId, userContent, reply.text, userTimeStamp, Date.now(), MAX_HISTORY);
         return reply.text;
     }
     catch (err) {

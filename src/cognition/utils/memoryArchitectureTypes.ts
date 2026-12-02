@@ -27,13 +27,13 @@ export interface EpisodicMemory {
 	perspective: string;
 	emotionalTone: string;
 	emotions: {
-		curiosity?: number;
-		warmth?: number;
-		sadness?: number;
-		concern?: number;
-		attachment?: number;
-		admiration?: number;
-		existentialWeight?: number;
+		curiosity?: number | null;
+		warmth?: number | null;
+		sadness?: number | null;
+		concern?: number | null;
+		attachment?: number | null;
+		admiration?: number | null;
+		existentialWeight?: number | null;
 	};
 	emotionalIntensity: number;
 	internalResponse: string;
@@ -135,12 +135,18 @@ export interface SemanticMemory {
 }
 
 export interface StoredSemanticMemory extends SemanticMemory {
+	_id?: unknown;
 	user_id: string;
 	createdAt: number;
 	updatedAt: number;
 	times_recalled: number;
 	last_recalled?: number;
 	vector_embed_id?: string;
+	reinforcementCount?: number;
+	lastReinforcedAt?: number;
+	isActive?: boolean;
+	supersededBy?: string;
+	processedInteractionIds?: string[];
 }
 
 export type QdrantPayload = {

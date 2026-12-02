@@ -15,6 +15,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.generateCommandQueryReply = void 0;
 const genai_1 = require("@google/genai");
 const chatMemorySchema_1 = __importDefault(require("../../models/chatMemorySchema"));
+const chatMemoryUtils_1 = require("../chatMemoryUtils");
 const seraphinaPrompt_1 = require("./seraphinaPrompt");
 const getFinalPrompt = (input, prompt) => {
     const entries = Object.entries(input);
@@ -24,7 +25,7 @@ const getFinalPrompt = (input, prompt) => {
     }
     return newPrompt;
 };
-const MAX_HISTORY = 20;
+const MAX_HISTORY = chatMemoryUtils_1.CHAT_MEMORY_MAX_HISTORY;
 const generateCommandQueryReply = (msg, command, mood, userID) => __awaiter(void 0, void 0, void 0, function* () {
     try {
         const inputInfo = {
@@ -40,30 +41,14 @@ const generateCommandQueryReply = (msg, command, mood, userID) => __awaiter(void
         };
         const finalPrompt = getFinalPrompt(inputInfo, seraphinaPrompt_1.commandQueryPrompt);
         // console.log("final prompt is : ", finalPrompt);
-        const memory = (yield chatMemorySchema_1.default.findOne({ userID: userID })) ||
-            new chatMemorySchema_1.default({ userID: userID, messages: [] });
-        // Add user input to memory *before* sending to Gemini
-        memory.messages.push({ role: "user", content: msg });
-        if (memory.messages.length > MAX_HISTORY) {
-            memory.messages.splice(0, memory.messages.length - MAX_HISTORY);
-        }
+        const memory = yield chatMemorySchema_1.default.findOne({ userID: userID });
+        const userTimeStamp = Date.now();
         const chat = seraphinaPrompt_1.genAI.chats.create({
             model: seraphinaPrompt_1.aiModel,
-            history: [
-                ...memory.messages.map((msg) => {
-                    var _a;
-                    return ({
-                        role: msg.role === "user" ? "user" : "model",
-                        parts: [{ text: (_a = msg.content) !== null && _a !== void 0 ? _a : "" }],
-                    });
-                }),
-            ],
+            history: (0, chatMemoryUtils_1.sanitizeChatHistory)(memory === null || memory === void 0 ? void 0 : memory.messages),
             // Apply system instruction and safety settings here
             config: {
                 temperature: 0.85,
-                thinkingConfig: {
-                    thinkingBudget: 0,
-                },
                 safetySettings: [
                     {
                         category: genai_1.HarmCategory.HARM_CATEGORY_HARASSMENT,
@@ -90,15 +75,9 @@ const generateCommandQueryReply = (msg, command, mood, userID) => __awaiter(void
         // You pass the user's *latest* message to sendMessage
         const result = yield chat.sendMessage({ message: msg });
         const reply = result.text;
-        if (!reply)
+        if (!reply || !reply.trim())
             return "⚠️ Seraphina fell out of sync with the divine stream. Try again shortly.";
-        // Add model's reply to memory
-        memory.messages.push({ role: "model", content: reply });
-        // Re-check history length after adding model's response
-        if (memory.messages.length > MAX_HISTORY) {
-            memory.messages.splice(0, memory.messages.length - MAX_HISTORY);
-        }
-        yield memory.save();
+        yield (0, chatMemoryUtils_1.appendChatMemoryTurn)(userID, msg, reply, userTimeStamp, Date.now(), MAX_HISTORY);
         return reply;
     }
     catch (err) {

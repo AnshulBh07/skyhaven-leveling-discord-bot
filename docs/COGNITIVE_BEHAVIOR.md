@@ -13,7 +13,7 @@ flowchart TD
     subgraph SynchronousInteraction["1. Immediate Interaction Path (s! <message>)"]
         UserMsg["User sends 's! <message>'"]
         ChannelHistory["Fetch 20 recent Discord messages"]
-        VectorEmbed["Embed Query via Gemini text-embedding-004"]
+        VectorEmbed["Embed Query via Gemini gemini-embedding-001"]
         
         subgraph MemoryRetrieval["Concurrent Memory Retrieval"]
             QdrantEpisodic["Qdrant: episodic_memories (Top 15)"]
@@ -24,7 +24,7 @@ flowchart TD
         
         RankMemories["Psychological Re-ranking (Significance, Emotion, Recall)"]
         ContextAssembly["Context String Assembly\n(Relevant Experiences, Known Truths, Dynamics, Reflections)"]
-        LLMCall["Google Gemini 2.5 Flash\n(Mood Prompt + Memories + History + Input)"]
+        LLMCall["Google Gemini 3.5 Flash-Lite\n(Mood Prompt + Memories + History + Input)"]
         DiscordReply["Discord Channel Reply Sent"]
         QueuePush["Push interaction to CognitionQueue"]
     end
@@ -207,12 +207,20 @@ flowchart LR
 * **Purpose**: Stores general knowledge, user preferences, world truths, and persistent personal facts (e.g. "User main class is Halberd", "User dislikes boss raids").
 * **Storage**: MongoDB (`semanticmemorymodels`) + Qdrant collection `semantic_memories`.
 * **Key Fields**:
-  * `concept`: Subject keyword or topic.
+  * `source`: `"direct_statement" | "repeated_pattern" | "inference"`.
+  * `category`: `"identity" | "preference" | "project" | "relationship" | "belief" | "interest" | "routine" | "life_event"`.
   * `statement`: Canonical statement representing the learned knowledge.
-  * `confidence`: Float between $0.0$ and $1.0$.
-  * `significance`, `emotionalIntensity`, `recallStrength`.
+  * `confidence`, `stability`, `significance`, `emotionalIntensity`, `recallStrength`: Bounded `[0.0, 1.0]` metrics.
+  * `reinforcementCount`, `lastReinforcedAt`: Track distinct write-time reinforcements.
+  * `isActive`, `supersededBy`: Support soft superseding while retaining historical MongoDB records.
+  * `processedInteractionIds`: Bounded array (up to 50) of processed cognition job/message IDs preventing duplicate reinforcement on retries.
   * `vector_embed_id`: Foreign key matching Qdrant point ID.
-* **Belief Trust Filter**: Before a semantic memory is saved, `evaluateBeliefTrust` validates the user's relationship trust score to prevent deceptive or malicious inputs from overwriting Seraphina's core beliefs.
+* **Belief Trust Filter (MEM-003)**: Before any deduplication, reinforcement, or superseding occurs, `evaluateBeliefTrust` enforces deterministic canonical truth rules and trust thresholds so rejected claims never alter stored memories.
+* **Deduplication, Reinforcement & Soft Superseding (MEM-005)**:
+  * **Deduplication**: User-scoped lookup matches exact normalized statements first, then conservative high-similarity vector candidates (`>= 0.88` with compatible categories, matching polarity, compatible numbers/entities, and lexical overlap).
+  * **Reinforcement & Source Promotion**: Matched duplicates atomically reinforce the existing MongoDB document (diminishing bounded boosts, reusing `vector_embed_id`). Confirmed `direct_statement` facts promote to `repeated_pattern` only after multiple distinct tracked interaction IDs (`reinforcementCount >= 3`). Repeated `inference` observations remain `inference` with confidence capped at `0.65` (`< 0.7`), and can upgrade to `direct_statement` only upon direct user confirmation.
+  * **Idempotency**: Cognition jobs carry a stable Discord message ID (`msg:<message.id>`) through `cognitionWorker` → `runCognition`; repeated processing of the same interaction ID is skipped.
+  * **Soft Superseding**: Only confirmed `direct_statement` or `repeated_pattern` updates with `confidence >= 0.7` and a concrete non-ambiguous conflict (exclusive attribute change, explicit transition, or polarity reversal) mark superseded active memories `isActive: false` with `supersededBy` after the replacement persists, then remove the old Qdrant vector. Historical MongoDB records are retained and excluded from retrieval via `isActive: { $ne: false }`.
 
 ### 3. Relationship Memory (`RelationshipStateSchema`)
 * **Purpose**: A persistent, evolving psychological model of Seraphina's bond with a specific user.
@@ -245,12 +253,12 @@ flowchart LR
 When Seraphina is addressed (`s!`), memories are retrieved through hybrid vector similarity and psychological scoring:
 
 1. **Vector Search in Qdrant**:
-   * Gemini `text-embedding-004` converts the current interaction into a 768-dimensional query vector.
+   * Gemini `gemini-embedding-001` converts the current interaction into a 768-dimensional query vector.
    * Qdrant executes cosine similarity search filtering by payload `userID == author.id` on both `episodic_memories` and `semantic_memories`, returning the top 15 candidates with vector scores $S_{vector} \in [0, 1]$.
-2. **Psychological Score Re-Ranking (`getFinalScore`)**:
-   Instead of relying solely on cosine similarity, Seraphina weighs psychological attributes stored in MongoDB:
-   $$\text{FinalScore} = (0.50 \times S_{vector}) + (0.20 \times \text{Significance}) + (0.20 \times \text{EmotionalIntensity}) + (0.10 \times \text{RecallStrength})$$
-   * The top 5 ranked memories are selected for prompt injection.
+   * Semantic MongoDB hydration filters `{ user_id, isActive: { $ne: false }, vector_embed_id: { $in: vectorIDs } }` so soft-superseded records are excluded while legacy documents without `isActive` remain retrievable.
+2. **Confidence-Aware Re-Ranking (`getSemanticScore` / `getEpisodicScore`)**:
+   * **Semantic memories**: $0.55 \times S_{vector} + 0.18 \times \text{Confidence} + 0.12 \times \text{Stability} + 0.10 \times \text{Significance} + 0.05 \times \text{SourceWeight}$ (top 5, with `[Inferred]` / `[Tentative]` qualifiers for inferences and confidence `< 0.7`).
+   * **Episodic memories**: $0.50 \times S_{vector} + 0.15 \times \text{Significance} + 0.12 \times \text{EmotionalIntensity} + 0.08 \times \text{RecallStrength} + 0.08 \times (1 - \text{Uncertainty}) + 0.07 \times \text{Recency}$ (top 5).
 3. **Structured Prompt Assembly**:
    Retrieved context is combined into markdown sections:
    * `## Relevant Experiences`: Past episodic memories and emotional tones.

@@ -1,5 +1,5 @@
 import { moodType } from "../interfaces";
-import { genAI, yappingRolePrompt } from "./seraphinaPrompt";
+import { aiModel, genAI, yappingRolePrompt } from "./seraphinaPrompt";
 import { rolePromotionMessages } from "../../data/helperArrays";
 
 export const generateSeraphinaRankUpMessage = async (
@@ -8,14 +8,12 @@ export const generateSeraphinaRankUpMessage = async (
   userID: string
 ) => {
   try {
-    const model = "gemini-2.5-flash-lite";
-
     const promptText = yappingRolePrompt
       .replace("${mood}", mood)
       .replace("{yap_role}", role_name);
 
     const response = await genAI.models.generateContent({
-      model: model,
+      model: aiModel,
       contents: [
         {
           role: "user",

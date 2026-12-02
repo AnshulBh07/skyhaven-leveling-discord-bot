@@ -12,12 +12,14 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.generateSeraphinaConvoReply = exports.moodStyles = void 0;
+exports.generateSeraphinaConvoReply = exports.moodStyles = exports.CONVO_FALLBACK_REPLY = void 0;
 const chatMemorySchema_1 = __importDefault(require("../../models/chatMemorySchema"));
+const chatMemoryUtils_1 = require("../chatMemoryUtils");
 const seraphinaPrompt_1 = require("./seraphinaPrompt");
 // Correct import: GoogleGenerativeAI, not GoogleGenAI
 const genai_1 = require("@google/genai");
-const MAX_HISTORY = 10;
+const MAX_HISTORY = chatMemoryUtils_1.CHAT_MEMORY_MAX_HISTORY;
+exports.CONVO_FALLBACK_REPLY = "⚠️ Seraphina fell out of sync with the divine stream. Try again shortly.";
 exports.moodStyles = {
     serene: `
 You are calm, patient, emotionally steady, and reassuring.
@@ -127,9 +129,10 @@ You occasionally make unusual observations, but remain conversational and unders
 const generateSeraphinaConvoReply = (mood, userId, userInput, memories, channelContext, existingMemory) => __awaiter(void 0, void 0, void 0, function* () {
     var _a;
     try {
-        const memory = existingMemory ||
-            (yield chatMemorySchema_1.default.findOne({ userID: userId })) ||
-            new chatMemorySchema_1.default({ userID: userId, messages: [] });
+        const memory = existingMemory !== undefined
+            ? existingMemory
+            : yield chatMemorySchema_1.default.findOne({ userID: userId });
+        const userTimeStamp = Date.now();
         // Construct the system instruction based on mood and user ID
         const fullSystemPrompt = seraphinaPrompt_1.conversationSystemPrompt
             .replace("${mood}", mood)
@@ -137,20 +140,10 @@ const generateSeraphinaConvoReply = (mood, userId, userInput, memories, channelC
             .replace("${userID}", userId);
         const chat = seraphinaPrompt_1.genAI.chats.create({
             model: seraphinaPrompt_1.aiModel,
-            history: memory.messages.map((msg) => ({
-                role: msg.role === "user" ? "user" : "model",
-                parts: [
-                    {
-                        text: msg.content,
-                    },
-                ],
-            })),
+            history: (0, chatMemoryUtils_1.sanitizeChatHistory)(memory === null || memory === void 0 ? void 0 : memory.messages),
             // Apply system instruction and safety settings here
             config: {
                 temperature: 0.7,
-                thinkingConfig: {
-                    thinkingBudget: 0,
-                },
                 safetySettings: [
                     {
                         category: genai_1.HarmCategory.HARM_CATEGORY_HARASSMENT,
@@ -189,25 +182,14 @@ const generateSeraphinaConvoReply = (mood, userId, userInput, memories, channelC
             message: finalInput,
         });
         const reply = result.text;
-        if (!reply)
-            return "⚠️ Seraphina fell out of sync with the divine stream. Try again shortly.";
-        memory.messages.push({
-            role: "user",
-            content: userInput,
-        });
-        memory.messages.push({
-            role: "model",
-            content: reply,
-        });
-        if (memory.messages.length > MAX_HISTORY) {
-            memory.messages.splice(0, memory.messages.length - MAX_HISTORY);
-        }
-        yield memory.save();
+        if (!reply || !reply.trim())
+            return exports.CONVO_FALLBACK_REPLY;
+        yield (0, chatMemoryUtils_1.appendChatMemoryTurn)(userId, userInput, reply, userTimeStamp, Date.now(), MAX_HISTORY);
         return reply;
     }
     catch (err) {
         console.error("Error generating Seraphina conversation reply:", err);
-        return "⚠️ Seraphina fell out of sync with the divine stream. Try again shortly.";
+        return exports.CONVO_FALLBACK_REPLY;
     }
 });
 exports.generateSeraphinaConvoReply = generateSeraphinaConvoReply;

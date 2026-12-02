@@ -7,7 +7,7 @@ Seraphina is an intelligent Discord bot tailored for gaming communities and Tora
 ## Key Features
 
 * **Cognitive AI Assistant (`s! <message>`)**:
-  * Powered by Google Gemini 2.5 Flash and OpenAI.
+  * Powered by Google Gemini 3.5 Flash-Lite (`gemini-3.5-flash-lite`) and OpenAI.
   * Long-term personalized memory using Qdrant vector retrieval and MongoDB.
   * Multi-layer cognitive architecture tracking episodic experiences, semantic beliefs, interpersonal relationship bonds (trust, attachment), and self-reflections.
   * 17 dynamic mood personalities (e.g. *serene*, *tsundere*, *divinePride*, *playful*) rotating daily or configurable by administrators.
@@ -145,7 +145,7 @@ src/
 | `NODE_ENV` | No | Specifies environment (`development` or `production`). Defaults to `development`. Controls command registration scope. |
 | `DISCORD_BOT_TOKEN` | Yes | Discord Bot Application Token for gateway authentication. |
 | `ATLAS_URI` | Yes | MongoDB connection string for all relational and memory models. |
-| `GEMINI_API_KEY` | Yes | Google Gemini API key used for conversational AI (`s!`), Toram queries (`t!`), vision analysis, and text embeddings (`text-embedding-004`). |
+| `GEMINI_API_KEY` | Yes | Google Gemini API key used for conversational AI (`s!`), Toram queries (`t!`), vision analysis, and text embeddings (`gemini-embedding-001`). |
 | `VECTOR_DB_URI` | Yes | Endpoint URL for the Qdrant vector database cluster. |
 | `VECTOR_DB_KEY` | Yes | API authorization key for Qdrant. |
 | `OPENAI_API_KEY` | Yes | OpenAI API key used by background memory extraction agents. |

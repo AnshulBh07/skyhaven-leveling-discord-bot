@@ -12,6 +12,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.shouldQueueCognition = exports.buildCognitionInteraction = exports.getSpeakerName = exports.buildRetrievalQuery = exports.MAX_COGNITION_CHANNEL_CHARS = exports.MAX_COGNITION_CHANNEL_LINES = exports.formatChannelContext = exports.deduplicateChannelMessages = exports.MAX_TIMESTAMP_DELTA_MS = void 0;
 const discord_js_1 = require("discord.js");
 const configCache_1 = require("../../utils/configCache");
 const generateSeraphinaConvoReply_1 = require("../../utils/LLMUtils/generateSeraphinaConvoReply");
@@ -33,7 +34,157 @@ const cognitionQueue_1 = require("../../cognition/queues.ts/cognitionQueue");
 // send reply
 // ↓
 // run cognition pipeline using a queueud worker
+const TRIVIAL_GREETINGS = new Set([
+    "hi", "hello", "hey", "heya", "yo", "sup",
+    "gm", "gn", "good morning", "good night",
+    "ok", "okay", "k", "kk", "cool", "nice",
+    "ty", "thx", "thanks", "thank you",
+    "bye", "cya", "gnite"
+]);
+// 10 minutes maximum delta between Discord message creation and ChatMemory save
+exports.MAX_TIMESTAMP_DELTA_MS = 10 * 60 * 1000;
+const deduplicateChannelMessages = (recentMsgsChronological, currentMessage, clientUserId, memoryMessages) => {
+    // Track which ChatMemory message indices have already matched a channel message
+    const consumedMemoryIndices = new Set();
+    return recentMsgsChronological.filter((msg) => {
+        // 1. Never include the current user message being processed (it goes to Latest User Message)
+        if (msg.id === currentMessage.id)
+            return false;
+        // 2. Messages from other guild members are never in ChatMemory (which is 1-on-1 between user and Seraphina).
+        // Always preserve other guild members' messages.
+        if (msg.author.id !== currentMessage.author.id && msg.author.id !== clientUserId) {
+            return true;
+        }
+        // 3. Candidate message from current user or Seraphina:
+        const isUserMsg = msg.author.id === currentMessage.author.id;
+        const expectedRole = isUserMsg ? "user" : "model";
+        const normalizedContent = isUserMsg
+            ? msg.content.replace(/^s!/i, "").trim()
+            : msg.content.trim();
+        // 4. Check for an unconsumed matching turn in ChatMemory
+        let matchedIndex = -1;
+        for (let i = 0; i < memoryMessages.length; i++) {
+            if (consumedMemoryIndices.has(i))
+                continue;
+            const mem = memoryMessages[i];
+            if (mem.role !== expectedRole)
+                continue;
+            const memContent = (mem.content || "").trim();
+            if (memContent !== normalizedContent)
+                continue;
+            // If both timestamps are available, ensure they are within a reasonable conversation window
+            if (typeof msg.createdTimestamp === "number" &&
+                typeof mem.timeStamp === "number" &&
+                msg.createdTimestamp > 0 &&
+                mem.timeStamp > 0) {
+                const delta = Math.abs(msg.createdTimestamp - mem.timeStamp);
+                if (delta > exports.MAX_TIMESTAMP_DELTA_MS) {
+                    continue;
+                }
+            }
+            matchedIndex = i;
+            break;
+        }
+        // If this channel message matches an unconsumed ChatMemory turn:
+        if (matchedIndex !== -1) {
+            consumedMemoryIndices.add(matchedIndex);
+            // It is demonstrably represented in ChatMemory (which is fed into Gemini chat.history).
+            // Exclude from channelContext to avoid duplicate history.
+            return false;
+        }
+        // If not found in ChatMemory:
+        // Retain in channelContext. This preserves:
+        // - Distinct messages with repeated content (once ChatMemory occurrences are exhausted)
+        // - Older messages outside the ChatMemory window
+        // - Messages when ChatMemory is missing or empty
+        // - Referenced messages not in ChatMemory
+        return true;
+    });
+};
+exports.deduplicateChannelMessages = deduplicateChannelMessages;
+const formatChannelContext = (channelMsgs, clientUserId) => {
+    return channelMsgs.length
+        ? channelMsgs
+            .map((msg) => {
+            var _a;
+            const speaker = msg.author.id === clientUserId
+                ? "Seraphina"
+                : ((_a = msg.member) === null || _a === void 0 ? void 0 : _a.displayName) || msg.author.username || "Unknown";
+            return `${speaker} : ${msg.content.replace(/^s!/i, "").trim()}`;
+        })
+            .join("\n")
+        : "";
+};
+exports.formatChannelContext = formatChannelContext;
+exports.MAX_COGNITION_CHANNEL_LINES = 5;
+exports.MAX_COGNITION_CHANNEL_CHARS = 800;
+const buildRetrievalQuery = (userMsg) => {
+    return userMsg.trim();
+};
+exports.buildRetrievalQuery = buildRetrievalQuery;
+const getSpeakerName = (message) => {
+    var _a;
+    return (((_a = message.member) === null || _a === void 0 ? void 0 : _a.displayName) ||
+        message.author.displayName ||
+        message.author.username ||
+        "Unknown");
+};
+exports.getSpeakerName = getSpeakerName;
+const boundChannelContextForCognition = (channelContext) => {
+    if (!channelContext || !channelContext.trim())
+        return "";
+    const lines = channelContext
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
+    if (!lines.length)
+        return "";
+    const latestLines = lines.slice(-exports.MAX_COGNITION_CHANNEL_LINES);
+    const selected = [];
+    let totalLength = 0;
+    for (let i = latestLines.length - 1; i >= 0; i--) {
+        const line = latestLines[i];
+        const addedLength = selected.length > 0 ? line.length + 1 : line.length;
+        if (totalLength + addedLength <= exports.MAX_COGNITION_CHANNEL_CHARS) {
+            selected.unshift(line);
+            totalLength += addedLength;
+        }
+        else {
+            if (selected.length === 0) {
+                selected.unshift(line.slice(0, exports.MAX_COGNITION_CHANNEL_CHARS));
+            }
+            break;
+        }
+    }
+    return selected.join("\n");
+};
+const buildCognitionInteraction = (speakerName, userMsg, seraphinaReply, channelContext) => {
+    const boundedChannelContext = boundChannelContextForCognition(channelContext);
+    const sections = [
+        `## Current Speaker (Target User)\n${speakerName}`,
+        `## Current User Message\n${speakerName}: ${userMsg.trim()}`,
+        `## Seraphina's Actual Reply\nSeraphina: ${seraphinaReply.trim()}`,
+    ];
+    if (boundedChannelContext.length > 0) {
+        sections.push(`## Recent Channel Context — Read-Only Background Reference\n${boundedChannelContext}`);
+    }
+    return sections.join("\n\n");
+};
+exports.buildCognitionInteraction = buildCognitionInteraction;
+const shouldQueueCognition = (userMsg, seraphinaReply, isTrivial) => {
+    if (!userMsg || !userMsg.trim())
+        return false;
+    if (isTrivial)
+        return false;
+    if (!seraphinaReply || !seraphinaReply.trim())
+        return false;
+    if (seraphinaReply === generateSeraphinaConvoReply_1.CONVO_FALLBACK_REPLY)
+        return false;
+    return true;
+};
+exports.shouldQueueCognition = shouldQueueCognition;
 const execute = (client, message) => __awaiter(void 0, void 0, void 0, function* () {
+    var _a, _b;
     try {
         const guild = message.guild;
         const channel = message.channel;
@@ -76,81 +227,46 @@ const execute = (client, message) => __awaiter(void 0, void 0, void 0, function*
             yield channel.send({ content: commandReply });
             return;
         }
-        // run cognition pipeline, pass current user message and old seraphina reply
-        // retrieve from last message chat memories (bound to be from seraphina)
-        let interaction = "", pastMemories = "";
-        const userChats = (yield chatMemorySchema_1.default.findOne({
-            userID: message.author.id,
-        }));
-        if (userChats) {
-            const chats = userChats.messages;
-            if (chats.length > 0 &&
-                chats[chats.length - 1].role === "model" &&
-                chats[chats.length - 1].content.length > 0) {
-                // form interaction that contains last seraphina message + current user message
-                interaction = `Previous Seraphina reply : ${chats[chats.length - 1].content}
-				Current ${message.author.displayName} message : ${userMsg}`;
-            }
-        }
-        if (!interaction.length) {
-            interaction = `
-			Current ${message.author.displayName} message:
-			${userMsg}
-			`;
-        }
+        const retrievalQuery = (0, exports.buildRetrievalQuery)(userMsg);
         // Check if message is a trivial greeting/acknowledgment to skip expensive memory embedding & search
-        const normalizedForCheck = userMsg.toLowerCase().replace(/[^\w\s]/g, "").trim();
-        const trivialGreetings = new Set([
-            "hi", "hello", "hey", "heya", "yo", "sup",
-            "gm", "gn", "good morning", "good night",
-            "ok", "okay", "k", "kk", "cool", "nice",
-            "ty", "thx", "thanks", "thank you",
-            "bye", "cya", "gnite"
-        ]);
-        const isTrivial = trivialGreetings.has(normalizedForCheck);
-        // parallelize memory retrieval (if not trivial) and discord channel history fetch
-        const [pastMemoriesResult, recentMsgs] = yield Promise.all([
-            isTrivial
+        const normalizedForCheck = retrievalQuery.toLowerCase().replace(/[^\w\s]/g, "").trim();
+        const isTrivial = TRIVIAL_GREETINGS.has(normalizedForCheck);
+        // parallelize ChatMemory read, memory retrieval (if non-empty and not trivial), and discord channel history fetch
+        const [userChats, pastMemories, recentMsgs] = yield Promise.all([
+            chatMemorySchema_1.default.findOne({
+                userID: message.author.id,
+            }),
+            !retrievalQuery || isTrivial
                 ? Promise.resolve("")
-                : (0, retrieveMemories_1.retriveRelatedMemories)(interaction, message.author.id).catch((err) => {
+                : (0, retrieveMemories_1.retriveRelatedMemories)(retrievalQuery, message.author.id).catch((err) => {
                     console.error("Memory retrieval failed : ", err);
                     return "";
                 }),
             channel.messages.fetch({ limit: 20 }),
         ]);
-        pastMemories = pastMemoriesResult;
         // Deduplicate: Direct conversation between user and Seraphina is already provided via
-        // ChatMemory.history in generateSeraphinaConvoReply. Filter out the current user's and
-        // bot's own recent messages from channelContext to preserve only other guild members' context.
-        const otherMemberMsgs = Array.from(recentMsgs.values())
-            .reverse()
-            .filter((msg) => {
-            var _a;
-            return msg.id !== message.id &&
-                msg.author.id !== message.author.id &&
-                msg.author.id !== ((_a = client.user) === null || _a === void 0 ? void 0 : _a.id);
-        });
-        const channelContext = otherMemberMsgs.length
-            ? otherMemberMsgs
-                .map((msg) => {
-                var _a;
-                const speaker = ((_a = msg.member) === null || _a === void 0 ? void 0 : _a.displayName) || msg.author.username;
-                return `${speaker} : ${msg.content.replace(/^s!/i, "")}`;
-            })
-                .join("\n")
-            : "";
-        // generate normal reply with convo prompt, reusing existing ChatMemory doc
-        const seraphinaReply = yield (0, generateSeraphinaConvoReply_1.generateSeraphinaConvoReply)(seraphinaMood, message.author.id, userMsg, pastMemories, channelContext, userChats);
+        // ChatMemory.history in generateSeraphinaConvoReply. Filter out only messages that are
+        // demonstrably present in userChats.messages, accounting for role, occurrences, and timestamps.
+        const chronologicalRecentMsgs = Array.from(recentMsgs.values()).reverse();
+        const dedupedChannelMsgs = (0, exports.deduplicateChannelMessages)(chronologicalRecentMsgs, message, ((_a = client.user) === null || _a === void 0 ? void 0 : _a.id) || "", (userChats === null || userChats === void 0 ? void 0 : userChats.messages) || []);
+        const channelContext = (0, exports.formatChannelContext)(dedupedChannelMsgs, ((_b = client.user) === null || _b === void 0 ? void 0 : _b.id) || "");
+        // generate normal reply with convo prompt, reusing existing ChatMemory lookup result (including explicit null)
+        const seraphinaReply = yield (0, generateSeraphinaConvoReply_1.generateSeraphinaConvoReply)(seraphinaMood, message.author.id, userMsg, pastMemories, channelContext, userChats !== null && userChats !== void 0 ? userChats : null);
         yield channel.send({ content: seraphinaReply });
+        if (!(0, exports.shouldQueueCognition)(userMsg, seraphinaReply, isTrivial)) {
+            return;
+        }
         if (cognitionQueue_1.CognitionQueue.length >= 100) {
             console.warn("Cognition queue full, dropping job");
             return;
         }
+        const speakerName = (0, exports.getSpeakerName)(message);
+        const cognitionInteraction = (0, exports.buildCognitionInteraction)(speakerName, userMsg, seraphinaReply, channelContext);
         // push cognition in queue
         cognitionQueue_1.CognitionQueue.push({
-            id: crypto.randomUUID(),
+            id: message.id ? `msg:${message.id}` : crypto.randomUUID(),
             userId: message.author.id,
-            interaction: interaction,
+            interaction: cognitionInteraction,
             createdAt: Date.now(),
         });
     }

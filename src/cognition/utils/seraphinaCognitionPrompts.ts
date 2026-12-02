@@ -1,3 +1,14 @@
+const speakerAttributionRules = `## Speaker Attribution Rules
+
+- Memories are stored for the Current Speaker (Target User) only.
+- Attribute personal facts, preferences, traits, beliefs, experiences, and relationship updates to the Current Speaker ONLY when explicitly stated or confirmed by that speaker.
+- Never attribute statements made by other Discord members to the Current Speaker.
+- Seraphina's own replies, jokes, teasing, and interpretations are NOT evidence of the Current Speaker's personal facts or beliefs.
+- Recent Channel Context — Read-Only Background Reference is background context only, used to resolve names, references, ongoing server discussions, and conversational meaning.
+- Do NOT extract third-party personal information as the Current Speaker's personal memory, and do NOT create third-party memories under the Current Speaker's ID.
+- Do NOT store jokes, sarcasm, hypotheticals, rumours, or unconfirmed speculation as established facts.
+- When attribution is unclear, prefer not to create a personal memory.`;
+
 export const memoryEvaluationPrompt = `
 You are evaluating whether an interaction should become long-term memory for Seraphina.
 
@@ -167,6 +178,10 @@ Scores range from 0.0 to 1.0.
 
 ---
 
+${speakerAttributionRules}
+
+---
+
 Return ONLY valid structured output.
 
 Interaction:
@@ -252,6 +267,8 @@ How important the memory feels to ongoing personal or relational narrative conti
 relationshipWeight:
 How strongly the memory relates to attachment, trust, familiarity, or interpersonal dynamics.
 
+${speakerAttributionRules}
+
 Interpret the interaction as a subjective remembered experience from Seraphina’s perspective.
 
 Interaction:
@@ -307,7 +324,13 @@ Guidelines:
 - confidence represents certainty the information is true.
 - stability represents how likely the information is to remain true over time.
 - significance represents long-term importance to Seraphina's understanding of the user.
+- source classification:
+  - direct_statement: The Current Speaker explicitly stated or confirmed the fact.
+  - repeated_pattern: The fact is supported by multiple consistent observations or confirmations over time.
+  - inference: The fact is inferred rather than directly stated or repeatedly established (do not classify other members' statements, read-only channel context, or Seraphina's replies as direct_statement from the Current Speaker).
 - Return null if no meaningful semantic memory exists.
+
+${speakerAttributionRules}
 
 Return ONLY valid JSON.
 
@@ -356,6 +379,8 @@ Guidelines:
 - Behavioral expectations should represent recurring social tendencies.
 - relationshipNarrative should feel like an evolving interpersonal story.
 - overallImpression should reflect Seraphina’s current generalized perception of the user.
+
+${speakerAttributionRules}
 
 Return ONLY valid JSON.
 
@@ -424,6 +449,8 @@ Guidelines:
 - personalityImpact should represent gradual personality influence, not dramatic transformation.
 - confidence represents certainty in the reflection's interpretation.
 - relatedMemories should reference emotionally or narratively connected memories when available.
+
+${speakerAttributionRules}
 
 Return ONLY valid JSON.
 

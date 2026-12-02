@@ -96,8 +96,8 @@ Stored in MongoDB under `src/models/cognition/`:
 
 ### 2. Semantic Memories (`semanticmemorymodels`)
 * **Schema File**: [`src/models/cognition/semanticMemorySchema.ts`](file:///D:/github%20projects/seraphina/discord-bot/src/models/cognition/semanticMemorySchema.ts)
-* **Index**: `{ vector_embed_id: 1 }`
-* **Fields**: `user_id`, `concept`, `statement`, `confidence`, `significance`, `emotionalIntensity`, `recallStrength`, `vector_embed_id`.
+* **Indexes**: `{ vector_embed_id: 1 }`, `{ user_id: 1, category: 1 }`
+* **Fields**: `user_id`, `source`, `category`, `statement`, `confidence`, `stability`, `significance`, `topics`, `relatedEntities`, `emotionalIntensity`, `recallStrength`, `vector_embed_id`, `reinforcementCount`, `lastReinforcedAt`, `isActive`, `supersededBy`, `processedInteractionIds`.
 
 ### 3. Relationship States (`relationshipstateschemas`)
 * **Schema File**: [`src/models/cognition/relationshipStateSchema.ts`](file:///D:/github%20projects/seraphina/discord-bot/src/models/cognition/relationshipStateSchema.ts)
@@ -115,7 +115,7 @@ Stored in MongoDB under `src/models/cognition/`:
 
 Qdrant is initialized at startup via `setupQdrant()` in [`src/cognition/vector/qdrant.ts`](file:///D:/github%20projects/seraphina/discord-bot/src/cognition/vector/qdrant.ts):
 
-* **Vector Configuration**: Cosine distance metric, 768 dimensions (`text-embedding-004`).
+* **Vector Configuration**: Cosine distance metric, 768 dimensions (`gemini-embedding-001`).
 * **Collections**:
   1. `episodic_memories`
   2. `semantic_memories`
