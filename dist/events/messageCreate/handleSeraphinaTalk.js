@@ -183,12 +183,14 @@ const shouldQueueCognition = (userMsg, seraphinaReply, isTrivial) => {
 };
 exports.shouldQueueCognition = shouldQueueCognition;
 const execute = (client, message) => __awaiter(void 0, void 0, void 0, function* () {
-    var _a, _b, _c, _d;
+    var _a, _b, _c, _d, _e;
     try {
         const guild = message.guild;
         const channel = message.channel;
         const msg = message.content;
-        if (!guild ||
+        const guildId = (_a = message.guildId) !== null && _a !== void 0 ? _a : guild === null || guild === void 0 ? void 0 : guild.id;
+        if (!guildId ||
+            (message.guildId && (guild === null || guild === void 0 ? void 0 : guild.id) && message.guildId !== guild.id) ||
             !channel ||
             channel.type != discord_js_1.ChannelType.GuildText ||
             !message.content.length)
@@ -200,7 +202,7 @@ const execute = (client, message) => __awaiter(void 0, void 0, void 0, function*
         // Fast path for normal human Discord users: ignore non-s! messages without config lookup
         if (!isBotOrWebhook && !msg.startsWith("s!") && !msg.startsWith("S!"))
             return;
-        const guildConfig = yield (0, configCache_1.getCachedGuildConfig)(guild.id);
+        const guildConfig = yield (0, configCache_1.getCachedGuildConfig)(guildId);
         if (!guildConfig)
             return;
         const { seraphinaMood } = guildConfig.moodConfig;
@@ -209,7 +211,7 @@ const execute = (client, message) => __awaiter(void 0, void 0, void 0, function*
         let isMinecraftBridge = false;
         if (isBotOrWebhook) {
             const mcConfig = (0, minecraft_1.resolveMinecraftConfig)(guildConfig.minecraftConfig);
-            const mcMessage = (0, minecraftBridgeUtils_1.resolveMinecraftDirectMessage)(message, mcConfig, (_a = client.user) === null || _a === void 0 ? void 0 : _a.id, (_b = client.user) === null || _b === void 0 ? void 0 : _b.username);
+            const mcMessage = (0, minecraftBridgeUtils_1.resolveMinecraftDirectMessage)(message, mcConfig, (_b = client.user) === null || _b === void 0 ? void 0 : _b.id, (_c = client.user) === null || _c === void 0 ? void 0 : _c.username, guildConfig.serverID);
             if (!mcMessage)
                 return;
             effectiveUserId = mcMessage.actorId;
@@ -265,8 +267,8 @@ const execute = (client, message) => __awaiter(void 0, void 0, void 0, function*
         // ChatMemory.history in generateSeraphinaConvoReply. Filter out only messages that are
         // demonstrably present in userChats.messages, accounting for role, occurrences, and timestamps.
         const chronologicalRecentMsgs = Array.from(recentMsgs.values()).reverse();
-        const dedupedChannelMsgs = (0, exports.deduplicateChannelMessages)(chronologicalRecentMsgs, message, ((_c = client.user) === null || _c === void 0 ? void 0 : _c.id) || "", (userChats === null || userChats === void 0 ? void 0 : userChats.messages) || []);
-        const channelContext = (0, exports.formatChannelContext)(dedupedChannelMsgs, ((_d = client.user) === null || _d === void 0 ? void 0 : _d.id) || "");
+        const dedupedChannelMsgs = (0, exports.deduplicateChannelMessages)(chronologicalRecentMsgs, message, ((_d = client.user) === null || _d === void 0 ? void 0 : _d.id) || "", (userChats === null || userChats === void 0 ? void 0 : userChats.messages) || []);
+        const channelContext = (0, exports.formatChannelContext)(dedupedChannelMsgs, ((_e = client.user) === null || _e === void 0 ? void 0 : _e.id) || "");
         // generate normal reply with convo prompt, reusing existing ChatMemory lookup result (including explicit null)
         const seraphinaReply = yield (0, generateSeraphinaConvoReply_1.generateSeraphinaConvoReply)(seraphinaMood, effectiveUserId, userMsg, pastMemories, channelContext, userChats !== null && userChats !== void 0 ? userChats : null);
         const replyToSend = isMinecraftBridge

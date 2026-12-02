@@ -249,9 +249,11 @@ const execute = async (client: Client, message: Message) => {
 		const guild = message.guild;
 		const channel = message.channel;
 		const msg = message.content;
+		const guildId = message.guildId ?? guild?.id;
 
 		if (
-			!guild ||
+			!guildId ||
+			(message.guildId && guild?.id && message.guildId !== guild.id) ||
 			!channel ||
 			channel.type != ChannelType.GuildText ||
 			!message.content.length
@@ -266,7 +268,7 @@ const execute = async (client: Client, message: Message) => {
 		// Fast path for normal human Discord users: ignore non-s! messages without config lookup
 		if (!isBotOrWebhook && !msg.startsWith("s!") && !msg.startsWith("S!")) return;
 
-		const guildConfig = await getCachedGuildConfig(guild.id);
+		const guildConfig = await getCachedGuildConfig(guildId);
 
 		if (!guildConfig) return;
 
@@ -283,6 +285,7 @@ const execute = async (client: Client, message: Message) => {
 				mcConfig,
 				client.user?.id,
 				client.user?.username,
+				guildConfig.serverID,
 			);
 
 			if (!mcMessage) return;

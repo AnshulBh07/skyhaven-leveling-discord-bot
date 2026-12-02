@@ -8,8 +8,15 @@ const execute = async (client: Client, message: Message) => {
   try {
     const guild = message.guild;
     const channel = message.channel;
+    const guildId = message.guildId ?? guild?.id;
 
-    if (!guild || !channel || channel.type !== ChannelType.GuildText) return;
+    if (
+      !guildId ||
+      (message.guildId && guild?.id && message.guildId !== guild.id) ||
+      !channel ||
+      channel.type !== ChannelType.GuildText
+    )
+      return;
 
     // Never process Seraphina's own messages
     if (client.user && message.author.id === client.user.id) return;
@@ -20,7 +27,7 @@ const execute = async (client: Client, message: Message) => {
     // Fast path: skip bridge messages that cannot contain a tl! command
     if (!message.content || !/tl!/i.test(message.content)) return;
 
-    const guildConfig = await getCachedGuildConfig(guild.id);
+    const guildConfig = await getCachedGuildConfig(guildId);
     if (!guildConfig) return;
 
     const mcConfig = resolveMinecraftConfig(guildConfig.minecraftConfig);
@@ -29,7 +36,8 @@ const execute = async (client: Client, message: Message) => {
       message,
       mcConfig,
       client.user?.id,
-      client.user?.username
+      client.user?.username,
+      guildConfig.serverID
     );
 
     if (!resolved) return;
