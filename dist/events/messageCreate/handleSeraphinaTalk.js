@@ -12,7 +12,8 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.shouldQueueCognition = exports.buildCognitionInteraction = exports.getSpeakerName = exports.buildRetrievalQuery = exports.MAX_COGNITION_CHANNEL_CHARS = exports.MAX_COGNITION_CHANNEL_LINES = exports.formatChannelContext = exports.deduplicateChannelMessages = exports.MAX_TIMESTAMP_DELTA_MS = void 0;
+exports.shouldQueueCognition = exports.truncateDiscordReply = exports.DISCORD_MAX_MESSAGE_LENGTH = exports.buildCognitionInteraction = exports.getSpeakerName = exports.buildRetrievalQuery = exports.MAX_COGNITION_CHANNEL_CHARS = exports.MAX_COGNITION_CHANNEL_LINES = exports.formatChannelContext = exports.deduplicateChannelMessages = exports.MAX_TIMESTAMP_DELTA_MS = void 0;
+const crypto_1 = __importDefault(require("crypto"));
 const discord_js_1 = require("discord.js");
 const configCache_1 = require("../../utils/configCache");
 const generateSeraphinaConvoReply_1 = require("../../utils/LLMUtils/generateSeraphinaConvoReply");
@@ -20,6 +21,8 @@ const commandKnowledgeBaseUtils_1 = require("../../utils/commandKnowledgeBaseUti
 const generateCommandQueryReply_1 = require("../../utils/LLMUtils/generateCommandQueryReply");
 const seraphinaImageAnalysis_1 = require("../../utils/LLMUtils/seraphinaImageAnalysis");
 const chatMemorySchema_1 = __importDefault(require("../../models/chatMemorySchema"));
+const chatMemoryUtils_1 = require("../../utils/chatMemoryUtils");
+const conversationQueue_1 = require("../../utils/conversationQueue");
 const retrieveMemories_1 = require("../../cognition/vector/retrieveMemories");
 const cognitionQueue_1 = require("../../cognition/queues.ts/cognitionQueue");
 const minecraft_1 = require("../../commands/moderation/subcommands/minecraft");
@@ -29,19 +32,21 @@ const minecraftBridgeUtils_1 = require("../../utils/minecraftBridgeUtils");
 // ↓
 // detect type
 // ↓
+// enqueue per-conversation FIFO lane
+// ↓
 // retrieve memories (so that new reply has knowledge of older one too)
 // ↓
-// generate reply
+// generate reply (bounded global Gemini concurrency, timeout, single transient retry)
 // ↓
-// send reply
+// deliver reply to Discord
 // ↓
-// run cognition pipeline using a queueud worker
+// persist ChatMemory (non-fatal) & enqueue cognition worker
 const TRIVIAL_GREETINGS = new Set([
     "hi", "hello", "hey", "heya", "yo", "sup",
     "gm", "gn", "good morning", "good night",
     "ok", "okay", "k", "kk", "cool", "nice",
     "ty", "thx", "thanks", "thank you",
-    "bye", "cya", "gnite"
+    "bye", "cya", "gnite",
 ]);
 // 10 minutes maximum delta between Discord message creation and ChatMemory save
 exports.MAX_TIMESTAMP_DELTA_MS = 10 * 60 * 1000;
@@ -54,6 +59,11 @@ const deduplicateChannelMessages = (recentMsgsChronological, currentMessage, cli
         if (msg.id === currentMessage.id)
             return false;
         const msgSpeaker = (0, minecraftBridgeUtils_1.getLogicalChannelSpeaker)(msg, clientUserId);
+        // 1b. Exclude Seraphina's own fallback/busy/error messages so they never pollute future channelContext
+        if (msg.author.id === clientUserId &&
+            (0, generateSeraphinaConvoReply_1.isConvoFallbackReply)(msgSpeaker.normalizedContent)) {
+            return false;
+        }
         // 2. Messages from other guild members (or other Minecraft players sharing a webhook) are never
         // in ChatMemory (which is 1-on-1 between speaker and Seraphina). Always preserve them.
         if (msgSpeaker.speakerKey !== currentSpeaker.speakerKey && msg.author.id !== clientUserId) {
@@ -170,6 +180,42 @@ const buildCognitionInteraction = (speakerName, userMsg, seraphinaReply, channel
     return sections.join("\n\n");
 };
 exports.buildCognitionInteraction = buildCognitionInteraction;
+exports.DISCORD_MAX_MESSAGE_LENGTH = 2000;
+const truncateDiscordReply = (content, maxLength = exports.DISCORD_MAX_MESSAGE_LENGTH) => {
+    const trimmed = content.trim();
+    if (trimmed.length <= maxLength)
+        return trimmed;
+    return `${trimmed.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
+};
+exports.truncateDiscordReply = truncateDiscordReply;
+const safeSendChannelReply = (channel, content) => __awaiter(void 0, void 0, void 0, function* () {
+    const safeContent = (0, exports.truncateDiscordReply)(content, exports.DISCORD_MAX_MESSAGE_LENGTH);
+    if (!safeContent) {
+        return { sent: false, durationMs: 0, errorCode: "EMPTY_CONTENT" };
+    }
+    const sendStart = Date.now();
+    try {
+        yield channel.send({
+            content: safeContent,
+            allowedMentions: { parse: [] },
+        });
+        return {
+            sent: true,
+            durationMs: Math.max(0, Date.now() - sendStart),
+            errorCode: null,
+        };
+    }
+    catch (sendErr) {
+        const errorCode = typeof (sendErr === null || sendErr === void 0 ? void 0 : sendErr.code) === "string" || typeof (sendErr === null || sendErr === void 0 ? void 0 : sendErr.code) === "number"
+            ? String(sendErr.code)
+            : (sendErr === null || sendErr === void 0 ? void 0 : sendErr.name) || "DISCORD_SEND_ERROR";
+        return {
+            sent: false,
+            durationMs: Math.max(0, Date.now() - sendStart),
+            errorCode,
+        };
+    }
+});
 const shouldQueueCognition = (userMsg, seraphinaReply, isTrivial) => {
     if (!userMsg || !userMsg.trim())
         return false;
@@ -177,7 +223,7 @@ const shouldQueueCognition = (userMsg, seraphinaReply, isTrivial) => {
         return false;
     if (!seraphinaReply || !seraphinaReply.trim())
         return false;
-    if (seraphinaReply === generateSeraphinaConvoReply_1.CONVO_FALLBACK_REPLY)
+    if ((0, generateSeraphinaConvoReply_1.isConvoFallbackReply)(seraphinaReply))
         return false;
     return true;
 };
@@ -218,7 +264,18 @@ const execute = (client, message) => __awaiter(void 0, void 0, void 0, function*
             userMsg = mcMessage.userMsg;
             isMinecraftBridge = true;
         }
-        // console.log("Seraphina mood is : ", seraphinaMood);
+        const channelId = (_e = (_d = message.channelId) !== null && _d !== void 0 ? _d : channel.id) !== null && _e !== void 0 ? _e : "default";
+        const correlationId = message.id || crypto_1.default.randomUUID();
+        const source = isMinecraftBridge ? "minecraft" : "discord";
+        // Prevent duplicate Discord gateway deliveries from generating duplicate AI replies
+        if (!(0, conversationQueue_1.tryMarkConversationMessageProcessed)({
+            guildId,
+            channelId,
+            messageId: message.id,
+            content: message.content,
+        })) {
+            return;
+        }
         // check if the message has images alongside content (normal Discord users only)
         const msg_attachments = isMinecraftBridge
             ? []
@@ -246,57 +303,233 @@ const execute = (client, message) => __awaiter(void 0, void 0, void 0, function*
             yield channel.send({ content: commandReply });
             return;
         }
-        const retrievalQuery = (0, exports.buildRetrievalQuery)(userMsg);
-        // Check if message is a trivial greeting/acknowledgment to skip expensive memory embedding & search
-        const normalizedForCheck = retrievalQuery.toLowerCase().replace(/[^\w\s]/g, "").trim();
-        const isTrivial = TRIVIAL_GREETINGS.has(normalizedForCheck);
-        // parallelize ChatMemory read, memory retrieval (normal Discord users only; Minecraft identities bypass long-term memory), and discord channel history fetch
-        const [userChats, pastMemories, recentMsgs] = yield Promise.all([
-            chatMemorySchema_1.default.findOne({
-                userID: effectiveUserId,
-            }),
-            isMinecraftBridge || !retrievalQuery || isTrivial
-                ? Promise.resolve("")
-                : (0, retrieveMemories_1.retriveRelatedMemories)(retrievalQuery, effectiveUserId).catch((err) => {
-                    console.error("Memory retrieval failed : ", err);
-                    return "";
-                }),
-            channel.messages.fetch({ limit: 20 }),
-        ]);
-        // Deduplicate: Direct conversation between user and Seraphina is already provided via
-        // ChatMemory.history in generateSeraphinaConvoReply. Filter out only messages that are
-        // demonstrably present in userChats.messages, accounting for role, occurrences, and timestamps.
-        const chronologicalRecentMsgs = Array.from(recentMsgs.values()).reverse();
-        const dedupedChannelMsgs = (0, exports.deduplicateChannelMessages)(chronologicalRecentMsgs, message, ((_d = client.user) === null || _d === void 0 ? void 0 : _d.id) || "", (userChats === null || userChats === void 0 ? void 0 : userChats.messages) || []);
-        const channelContext = (0, exports.formatChannelContext)(dedupedChannelMsgs, ((_e = client.user) === null || _e === void 0 ? void 0 : _e.id) || "");
-        // generate normal reply with convo prompt, reusing existing ChatMemory lookup result (including explicit null)
-        const seraphinaReply = yield (0, generateSeraphinaConvoReply_1.generateSeraphinaConvoReply)(seraphinaMood, effectiveUserId, userMsg, pastMemories, channelContext, userChats !== null && userChats !== void 0 ? userChats : null);
-        const replyToSend = isMinecraftBridge
-            ? (0, minecraftBridgeUtils_1.sanitizeMinecraftDirectReply)(seraphinaReply)
-            : seraphinaReply;
-        if (replyToSend) {
-            yield channel.send({ content: replyToSend });
-        }
-        // Minecraft identities are username-based and unauthenticated: never enqueue cognition or persist long-term memories
-        if (isMinecraftBridge) {
-            return;
-        }
-        if (!(0, exports.shouldQueueCognition)(userMsg, seraphinaReply, isTrivial)) {
-            return;
-        }
-        if (cognitionQueue_1.CognitionQueue.length >= 100) {
-            console.warn("Cognition queue full, dropping job");
-            return;
-        }
-        const speakerName = (0, exports.getSpeakerName)(message);
-        const cognitionInteraction = (0, exports.buildCognitionInteraction)(speakerName, userMsg, seraphinaReply, channelContext);
-        // push cognition in queue
-        cognitionQueue_1.CognitionQueue.push({
-            id: message.id ? `msg:${message.id}` : crypto.randomUUID(),
+        const requestReceivedAt = Date.now();
+        const conversationKey = (0, conversationQueue_1.buildConversationQueueKey)({
+            isMinecraftBridge,
+            effectiveUserId,
+            guildId,
+            channelId,
             userId: message.author.id,
-            interaction: cognitionInteraction,
-            createdAt: Date.now(),
         });
+        const safeConversationId = (0, conversationQueue_1.formatSafeConversationKey)(conversationKey);
+        const enqueueResult = yield conversationQueue_1.conversationQueue.enqueue(conversationKey, (_a) => __awaiter(void 0, [_a], void 0, function* ({ queueWaitMs, stale }) {
+            var _b, _c, _d, _e, _f, _g, _h, _j, _k, _l, _m, _o, _p, _q, _r, _s, _t, _u, _v, _w, _x, _y, _z, _0;
+            if (stale) {
+                const staleSend = yield safeSendChannelReply(channel, generateSeraphinaConvoReply_1.CONVO_TIMEOUT_REPLY);
+                (0, conversationQueue_1.logConversationDiagnostics)({
+                    event: "seraphina_conversation",
+                    correlationId,
+                    conversationId: safeConversationId,
+                    source,
+                    outcome: "queue_stale",
+                    failureStage: "queue",
+                    queueWaitMs,
+                    mongoReadMs: 0,
+                    geminiMs: 0,
+                    discordSendMs: staleSend.durationMs,
+                    mongoWriteMs: 0,
+                    totalMs: Math.max(0, Date.now() - requestReceivedAt),
+                    retryCount: 0,
+                    httpStatus: null,
+                    errorCode: staleSend.sent ? "QUEUE_STALE" : staleSend.errorCode,
+                    emptyMetadata: null,
+                });
+                return;
+            }
+            const retrievalQuery = (0, exports.buildRetrievalQuery)(userMsg);
+            // Check if message is a trivial greeting/acknowledgment to skip expensive memory embedding & search
+            const normalizedForCheck = retrievalQuery
+                .toLowerCase()
+                .replace(/[^\w\s]/g, "")
+                .trim();
+            const isTrivial = TRIVIAL_GREETINGS.has(normalizedForCheck);
+            let mongoReadMs = 0;
+            let mongoReadFailed = false;
+            let discordFetchFailed = false;
+            // Parallelize ChatMemory read, memory retrieval (normal Discord users only; Minecraft identities bypass long-term memory),
+            // and Discord channel history fetch INSIDE the per-conversation FIFO lane so each turn sees the prior turn's state.
+            const [userChats, pastMemories, recentMsgs] = yield Promise.all([
+                (() => __awaiter(void 0, void 0, void 0, function* () {
+                    var _a, _b;
+                    const readStart = Date.now();
+                    try {
+                        return (yield chatMemorySchema_1.default.findOne({
+                            userID: effectiveUserId,
+                        }));
+                    }
+                    catch (readErr) {
+                        mongoReadFailed = true;
+                        console.error("ChatMemory read failed; continuing with empty history:", (_b = (_a = readErr === null || readErr === void 0 ? void 0 : readErr.code) !== null && _a !== void 0 ? _a : readErr === null || readErr === void 0 ? void 0 : readErr.name) !== null && _b !== void 0 ? _b : "MONGO_READ_ERROR");
+                        return null;
+                    }
+                    finally {
+                        mongoReadMs = Math.max(0, Date.now() - readStart);
+                    }
+                }))(),
+                isMinecraftBridge || !retrievalQuery || isTrivial
+                    ? Promise.resolve("")
+                    : (0, retrieveMemories_1.retriveRelatedMemories)(retrievalQuery, effectiveUserId).catch((err) => {
+                        console.error("Memory retrieval failed : ", err);
+                        return "";
+                    }),
+                channel.messages.fetch({ limit: 20 }).catch((fetchErr) => {
+                    var _a, _b;
+                    discordFetchFailed = true;
+                    console.warn("Discord channel history fetch failed; continuing with empty context:", (_b = (_a = fetchErr === null || fetchErr === void 0 ? void 0 : fetchErr.code) !== null && _a !== void 0 ? _a : fetchErr === null || fetchErr === void 0 ? void 0 : fetchErr.name) !== null && _b !== void 0 ? _b : "DISCORD_FETCH_ERROR");
+                    return new Map();
+                }),
+            ]);
+            // Deduplicate: Direct conversation between user and Seraphina is already provided via
+            // ChatMemory.history in generateSeraphinaConvoReply. Filter out only messages that are
+            // demonstrably present in userChats.messages, accounting for role, occurrences, and timestamps.
+            const chronologicalRecentMsgs = Array.from(recentMsgs.values()).reverse();
+            const dedupedChannelMsgs = (0, exports.deduplicateChannelMessages)(chronologicalRecentMsgs, message, ((_b = client.user) === null || _b === void 0 ? void 0 : _b.id) || "", (userChats === null || userChats === void 0 ? void 0 : userChats.messages) || []);
+            const channelContext = (0, exports.formatChannelContext)(dedupedChannelMsgs, ((_c = client.user) === null || _c === void 0 ? void 0 : _c.id) || "");
+            const execCtx = {
+                correlationId,
+                source,
+                conversationKey,
+                deferMemoryPersistence: true,
+            };
+            const userTimeStamp = Date.now();
+            const seraphinaReply = yield (0, conversationQueue_1.runWithConvoExecutionContext)(execCtx, () => (0, generateSeraphinaConvoReply_1.generateSeraphinaConvoReply)(seraphinaMood, effectiveUserId, userMsg, pastMemories, channelContext, userChats !== null && userChats !== void 0 ? userChats : null));
+            const genResult = execCtx.result;
+            const replyToSend = isMinecraftBridge
+                ? (0, minecraftBridgeUtils_1.sanitizeMinecraftDirectReply)(seraphinaReply)
+                : seraphinaReply;
+            if (!replyToSend || !replyToSend.trim()) {
+                (0, conversationQueue_1.logConversationDiagnostics)({
+                    event: "seraphina_conversation",
+                    correlationId,
+                    conversationId: safeConversationId,
+                    source,
+                    outcome: (_d = genResult === null || genResult === void 0 ? void 0 : genResult.outcome) !== null && _d !== void 0 ? _d : "empty_response",
+                    failureStage: (_e = genResult === null || genResult === void 0 ? void 0 : genResult.failureStage) !== null && _e !== void 0 ? _e : "gemini",
+                    queueWaitMs,
+                    mongoReadMs,
+                    geminiMs: (_f = genResult === null || genResult === void 0 ? void 0 : genResult.geminiDurationMs) !== null && _f !== void 0 ? _f : 0,
+                    discordSendMs: 0,
+                    mongoWriteMs: 0,
+                    totalMs: Math.max(0, Date.now() - requestReceivedAt),
+                    retryCount: (_g = genResult === null || genResult === void 0 ? void 0 : genResult.retryCount) !== null && _g !== void 0 ? _g : 0,
+                    httpStatus: (_h = genResult === null || genResult === void 0 ? void 0 : genResult.httpStatus) !== null && _h !== void 0 ? _h : null,
+                    errorCode: (_j = genResult === null || genResult === void 0 ? void 0 : genResult.errorCode) !== null && _j !== void 0 ? _j : "EMPTY_SANITIZED_REPLY",
+                    emptyMetadata: (_k = genResult === null || genResult === void 0 ? void 0 : genResult.emptyMetadata) !== null && _k !== void 0 ? _k : null,
+                });
+                return;
+            }
+            const sendResult = yield safeSendChannelReply(channel, replyToSend);
+            if (!sendResult.sent) {
+                // Never persist an unsent response into ChatMemory or enqueue cognition.
+                (0, conversationQueue_1.logConversationDiagnostics)({
+                    event: "seraphina_conversation",
+                    correlationId,
+                    conversationId: safeConversationId,
+                    source,
+                    outcome: "discord_delivery_failed",
+                    failureStage: "discord_delivery",
+                    queueWaitMs,
+                    mongoReadMs,
+                    geminiMs: (_l = genResult === null || genResult === void 0 ? void 0 : genResult.geminiDurationMs) !== null && _l !== void 0 ? _l : 0,
+                    discordSendMs: sendResult.durationMs,
+                    mongoWriteMs: 0,
+                    totalMs: Math.max(0, Date.now() - requestReceivedAt),
+                    retryCount: (_m = genResult === null || genResult === void 0 ? void 0 : genResult.retryCount) !== null && _m !== void 0 ? _m : 0,
+                    httpStatus: (_o = genResult === null || genResult === void 0 ? void 0 : genResult.httpStatus) !== null && _o !== void 0 ? _o : null,
+                    errorCode: sendResult.errorCode,
+                    emptyMetadata: (_p = genResult === null || genResult === void 0 ? void 0 : genResult.emptyMetadata) !== null && _p !== void 0 ? _p : null,
+                });
+                return;
+            }
+            let mongoWriteMs = (_q = genResult === null || genResult === void 0 ? void 0 : genResult.mongoWriteDurationMs) !== null && _q !== void 0 ? _q : 0;
+            let finalOutcome = (_r = genResult === null || genResult === void 0 ? void 0 : genResult.outcome) !== null && _r !== void 0 ? _r : "ok";
+            let finalFailureStage = (_s = genResult === null || genResult === void 0 ? void 0 : genResult.failureStage) !== null && _s !== void 0 ? _s : (mongoReadFailed
+                ? "mongo_read"
+                : discordFetchFailed
+                    ? "discord_fetch"
+                    : null);
+            let finalErrorCode = (_t = genResult === null || genResult === void 0 ? void 0 : genResult.errorCode) !== null && _t !== void 0 ? _t : null;
+            const shouldPersistTurn = !(0, generateSeraphinaConvoReply_1.isConvoFallbackReply)(seraphinaReply) &&
+                !((_u = genResult === null || genResult === void 0 ? void 0 : genResult.isFallback) !== null && _u !== void 0 ? _u : false) &&
+                !((_v = genResult === null || genResult === void 0 ? void 0 : genResult.memoryPersisted) !== null && _v !== void 0 ? _v : false);
+            if (shouldPersistTurn) {
+                const writeStart = Date.now();
+                try {
+                    yield (0, chatMemoryUtils_1.appendChatMemoryTurn)(effectiveUserId, userMsg, seraphinaReply, (_w = genResult === null || genResult === void 0 ? void 0 : genResult.userTimeStamp) !== null && _w !== void 0 ? _w : userTimeStamp, Date.now(), chatMemoryUtils_1.CHAT_MEMORY_MAX_HISTORY);
+                }
+                catch (writeErr) {
+                    finalOutcome = "delivered_memory_write_failed";
+                    finalFailureStage = "mongo_write";
+                    finalErrorCode =
+                        typeof (writeErr === null || writeErr === void 0 ? void 0 : writeErr.code) === "string" ||
+                            typeof (writeErr === null || writeErr === void 0 ? void 0 : writeErr.code) === "number"
+                            ? String(writeErr.code)
+                            : (writeErr === null || writeErr === void 0 ? void 0 : writeErr.name) || "MONGO_WRITE_ERROR";
+                }
+                finally {
+                    mongoWriteMs = Math.max(0, Date.now() - writeStart);
+                }
+            }
+            (0, conversationQueue_1.logConversationDiagnostics)({
+                event: "seraphina_conversation",
+                correlationId,
+                conversationId: safeConversationId,
+                source,
+                outcome: finalOutcome,
+                failureStage: finalFailureStage,
+                queueWaitMs,
+                mongoReadMs,
+                geminiMs: (_x = genResult === null || genResult === void 0 ? void 0 : genResult.geminiDurationMs) !== null && _x !== void 0 ? _x : 0,
+                discordSendMs: sendResult.durationMs,
+                mongoWriteMs,
+                totalMs: Math.max(0, Date.now() - requestReceivedAt),
+                retryCount: (_y = genResult === null || genResult === void 0 ? void 0 : genResult.retryCount) !== null && _y !== void 0 ? _y : 0,
+                httpStatus: (_z = genResult === null || genResult === void 0 ? void 0 : genResult.httpStatus) !== null && _z !== void 0 ? _z : null,
+                errorCode: finalErrorCode,
+                emptyMetadata: (_0 = genResult === null || genResult === void 0 ? void 0 : genResult.emptyMetadata) !== null && _0 !== void 0 ? _0 : null,
+            });
+            // Minecraft identities are username-based and unauthenticated: never enqueue cognition or persist long-term memories
+            if (isMinecraftBridge) {
+                return;
+            }
+            if (!(0, exports.shouldQueueCognition)(userMsg, seraphinaReply, isTrivial)) {
+                return;
+            }
+            if (cognitionQueue_1.CognitionQueue.length >= 100) {
+                console.warn("Cognition queue full, dropping job");
+                return;
+            }
+            const speakerName = (0, exports.getSpeakerName)(message);
+            const cognitionInteraction = (0, exports.buildCognitionInteraction)(speakerName, userMsg, seraphinaReply, channelContext);
+            // push cognition in queue
+            cognitionQueue_1.CognitionQueue.push({
+                id: message.id ? `msg:${message.id}` : crypto_1.default.randomUUID(),
+                userId: message.author.id,
+                interaction: cognitionInteraction,
+                createdAt: Date.now(),
+            });
+        }));
+        if (enqueueResult.status === "overflow") {
+            const busySend = yield safeSendChannelReply(channel, generateSeraphinaConvoReply_1.CONVO_BUSY_REPLY);
+            (0, conversationQueue_1.logConversationDiagnostics)({
+                event: "seraphina_conversation",
+                correlationId,
+                conversationId: safeConversationId,
+                source,
+                outcome: "queue_overflow",
+                failureStage: "queue",
+                queueWaitMs: 0,
+                mongoReadMs: 0,
+                geminiMs: 0,
+                discordSendMs: busySend.durationMs,
+                mongoWriteMs: 0,
+                totalMs: Math.max(0, Date.now() - requestReceivedAt),
+                retryCount: 0,
+                httpStatus: null,
+                errorCode: busySend.sent ? "QUEUE_OVERFLOW" : busySend.errorCode,
+                emptyMetadata: null,
+            });
+        }
     }
     catch (err) {
         console.error("Error while talking to seraphina :", err);

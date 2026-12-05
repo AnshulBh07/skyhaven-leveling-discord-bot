@@ -1,5 +1,13 @@
 import assert from "assert";
-import { ChannelType } from "discord.js";
+import {
+  ChannelType,
+  Client,
+  ClientUser,
+  Collection,
+  IntentsBitField,
+  Message,
+  User,
+} from "discord.js";
 import { CognitionQueue } from "../cognition/queues.ts/cognitionQueue";
 import { openai } from "../cognition/utils/openai";
 import { qdrant } from "../cognition/vector/qdrant";
@@ -7,8 +15,10 @@ import handleMinecraftAchievements from "../events/messageCreate/handleMinecraft
 import handleMinecraftTranslation from "../events/messageCreate/handleMinecraftTranslation";
 import handleSeraphinaTalk from "../events/messageCreate/handleSeraphinaTalk";
 import handleToramQuery from "../events/messageCreate/handleToramQuery";
+import eventHandler from "../handlers/eventHandler";
 import ChatMemory from "../models/chatMemorySchema";
 import Config from "../models/configSchema";
+import UserModel from "../models/userSchema";
 import EpisodicMemoryModel from "../models/cognition/episodicMemorySchema";
 import ReflectiveMemoryModel from "../models/cognition/reflectiveMemorySchema";
 import RelationshipStateModel from "../models/cognition/relationshipStateSchema";
@@ -38,6 +48,7 @@ const qdrantModule = require("../cognition/vector/qdrant");
 const memoryExtractorsModule = require("../cognition/vector/memoryExtractors");
 
 const GUILD_ID = "940123225831120947";
+const WRONG_GUILD_ID = "940888888888888888";
 const MC_CHANNEL_ID = "111111111111111111";
 const OTHER_CHANNEL_ID = "222222222222222222";
 const WEBHOOK_ID = "333333333333333333";
@@ -46,6 +57,18 @@ const BRIDGE_BOT_ID = "555555555555555555";
 const OTHER_BOT_ID = "666666666666666666";
 const SERAPHINA_BOT_ID = "777777777777777777";
 const HUMAN_USER_ID = "888888888888888888";
+
+const DEFAULT_LEVEL_CONFIG = {
+  ignoredChannels: [],
+  notificationChannelID: "",
+  xpCooldown: 5000,
+  levelRoles: [],
+  xpFromAttachments: true,
+  xpFromEmbeds: true,
+  xpFromEmojis: true,
+  xpFromStickers: true,
+  xpFromText: true,
+};
 
 const makeMcConfig = (
   overrides: Partial<IMinecraftConfig> = {}
@@ -130,6 +153,7 @@ const runTests = async () => {
   const origConfigUpdateOne = Config.updateOne;
   const origConfigFindOneAndUpdate = Config.findOneAndUpdate;
   const origConfigCreate = Config.create;
+  const origUserFindOne = UserModel.findOne;
   const origQueuePush = CognitionQueue.push;
   const origRetrieveMemories = retrieveMemoriesModule.retriveRelatedMemories;
   const origGenerateEmbedding = generateEmbeddingModule.generateEmbedding;
@@ -713,9 +737,627 @@ const runTests = async () => {
 
       console.log("✓ Test 3 passed: Minecraft-only routing, non-interference, and strict zero-memory isolation verified.");
     }
+
+    // ============================================================
+    // 4. Realistic discord.js Webhook & Production eventHandler Dispatch Tests
+    // ============================================================
+    {
+      const realClient = new Client({
+        intents: [
+          IntentsBitField.Flags.Guilds,
+          IntentsBitField.Flags.GuildMessages,
+          IntentsBitField.Flags.MessageContent,
+        ],
+      });
+
+      const unhandledRejections: unknown[] = [];
+      const onUnhandledRejection = (reason: unknown) => {
+        unhandledRejections.push(reason);
+      };
+      process.on("unhandledRejection", onUnhandledRejection);
+
+      try {
+        const rawSelf = {
+          id: SERAPHINA_BOT_ID,
+          username: "Seraphina",
+          discriminator: "0",
+          bot: true,
+          avatar: null,
+        };
+        (realClient as any).user = new (ClientUser as any)(realClient, rawSelf);
+        (realClient.users as any)._add(rawSelf, true);
+
+        const sentPayloads: Array<{ guildId: string; channelId: string; payload: any }> = [];
+
+        const registerGuildAndChannels = (guildId: string, channelIds: string[]) => {
+          const guild = (realClient.guilds as any)._add({
+            id: guildId,
+            name: `TestGuild-${guildId}`,
+            owner_id: HUMAN_USER_ID,
+            roles: [],
+            emojis: [],
+            features: [],
+          });
+
+          for (const channelId of channelIds) {
+            const channel = (realClient.channels as any)._add(
+              {
+                id: channelId,
+                type: ChannelType.GuildText,
+                guild_id: guildId,
+                name: `channel-${channelId}`,
+              },
+              guild
+            );
+
+            channel.send = async (payload: any) => {
+              sentPayloads.push({ guildId, channelId, payload });
+              return payload;
+            };
+            channel.messages.fetch = async () => new Collection<string, Message>();
+          }
+        };
+
+        registerGuildAndChannels(GUILD_ID, [MC_CHANNEL_ID, OTHER_CHANNEL_ID]);
+        registerGuildAndChannels(WRONG_GUILD_ID, [MC_CHANNEL_ID, OTHER_CHANNEL_ID]);
+
+        const buildRealWebhookOrHumanMessage = (options: {
+          id: string;
+          guildId?: string;
+          channelId?: string;
+          webhookId?: string | null;
+          authorId?: string;
+          authorBot?: boolean;
+          username?: string;
+          content: string;
+        }): Message => {
+          const guildId = options.guildId ?? GUILD_ID;
+          const channelId = options.channelId ?? MC_CHANNEL_ID;
+          const webhookId =
+            options.webhookId !== undefined ? options.webhookId : WEBHOOK_ID;
+          const username =
+            options.username !== undefined ? options.username : "Mingyue";
+          const authorId = options.authorId ?? webhookId ?? HUMAN_USER_ID;
+          const authorBot =
+            options.authorBot !== undefined ? options.authorBot : Boolean(webhookId);
+
+          const rawPayload: Record<string, any> = {
+            id: options.id,
+            type: 0,
+            content: options.content,
+            channel_id: channelId,
+            guild_id: guildId,
+            author: {
+              id: authorId,
+              username,
+              avatar: null,
+              discriminator: webhookId ? "0000" : "0",
+              public_flags: 0,
+              bot: authorBot,
+            },
+            attachments: [],
+            embeds: [],
+            mentions: [],
+            mention_roles: [],
+            pinned: false,
+            mention_everyone: false,
+            tts: false,
+            timestamp: new Date().toISOString(),
+            edited_timestamp: null,
+            flags: 0,
+            components: [],
+          };
+
+          if (webhookId !== null) {
+            rawPayload.webhook_id = webhookId;
+          }
+
+          const msg = new (Message as any)(realClient, rawPayload) as Message;
+          const targetGuild = realClient.guilds.cache.get(guildId);
+          if (targetGuild && msg.guild?.id !== guildId) {
+            Object.defineProperty(msg, "guild", { value: targetGuild });
+          }
+          return msg;
+        };
+
+        // Wrap client.on so we can deterministically await the real async eventHandler listener
+        const pendingEventPromises: Promise<unknown>[] = [];
+        const origOn = realClient.on.bind(realClient);
+        (realClient as any).on = (event: string, listener: (...args: any[]) => any) => {
+          return origOn(event, (...args: any[]) => {
+            const res = listener(...args);
+            if (res && typeof res.then === "function") {
+              pendingEventPromises.push(res);
+            }
+            return res;
+          });
+        };
+
+        // Register actual production eventHandler
+        eventHandler(realClient);
+        assert.strictEqual(
+          realClient.listenerCount("messageCreate"),
+          1,
+          "Production eventHandler must register messageCreate listener"
+        );
+
+        const dispatchViaEventHandler = async (msg: Message) => {
+          assert.strictEqual(msg instanceof Message, true);
+          assert.strictEqual(msg.author instanceof User, true);
+          realClient.emit("messageCreate", msg as any);
+          const pending = pendingEventPromises.splice(0);
+          assert.strictEqual(pending.length, 1, "messageCreate dispatch must invoke registered listener");
+          await Promise.all(pending);
+        };
+
+        const guildConfigs = new Map<string, any>([
+          [
+            GUILD_ID,
+            {
+              serverID: GUILD_ID,
+              levelConfig: DEFAULT_LEVEL_CONFIG,
+              moodConfig: { seraphinaMood: "serene" },
+              minecraftConfig: makeMcConfig({
+                enabled: true,
+                channelID: MC_CHANNEL_ID,
+                webhookID: WEBHOOK_ID,
+                bridgeBotID: BRIDGE_BOT_ID,
+              }),
+            },
+          ],
+          [
+            WRONG_GUILD_ID,
+            {
+              serverID: WRONG_GUILD_ID,
+              levelConfig: DEFAULT_LEVEL_CONFIG,
+              moodConfig: { seraphinaMood: "serene" },
+              minecraftConfig: makeMcConfig({
+                enabled: false,
+                channelID: "",
+                webhookID: "",
+                bridgeBotID: "",
+              }),
+            },
+          ],
+        ]);
+
+        setCachedGuildConfig(GUILD_ID, guildConfigs.get(GUILD_ID));
+        setCachedGuildConfig(WRONG_GUILD_ID, guildConfigs.get(WRONG_GUILD_ID));
+
+        (Config as any).findOne = (filter: any) => ({
+          lean: async () => guildConfigs.get(filter?.serverID) ?? null,
+        });
+        (UserModel as any).findOne = async () => null;
+
+        let chatReads = 0;
+        let chatWrites = 0;
+        let queuePushes = 0;
+        let retrievalCalls = 0;
+        let embeddingUtilCalls = 0;
+        let embedApiCalls = 0;
+        let searchVectorCalls = 0;
+        let qdrantCalls = 0;
+        let extractorCalls = 0;
+        let openAiCalls = 0;
+        let longTermModelReads = 0;
+        let geminiCalls = 0;
+        const capturedTranslationPrompts: string[] = [];
+        const convoUserIds: string[] = [];
+
+        const resetIsolationCounters = () => {
+          chatReads = 0;
+          chatWrites = 0;
+          queuePushes = 0;
+          retrievalCalls = 0;
+          embeddingUtilCalls = 0;
+          embedApiCalls = 0;
+          searchVectorCalls = 0;
+          qdrantCalls = 0;
+          extractorCalls = 0;
+          openAiCalls = 0;
+          longTermModelReads = 0;
+          CognitionQueue.length = 0;
+        };
+
+        const assertZeroMemoryIsolation = (label: string) => {
+          assert.strictEqual(chatReads, 0, `${label}: 0 ChatMemory reads`);
+          assert.strictEqual(chatWrites, 0, `${label}: 0 ChatMemory writes`);
+          assert.strictEqual(queuePushes, 0, `${label}: 0 CognitionQueue pushes`);
+          assert.strictEqual(CognitionQueue.length, 0, `${label}: empty CognitionQueue`);
+          assert.strictEqual(retrievalCalls, 0, `${label}: 0 long-term retrieval calls`);
+          assert.strictEqual(embeddingUtilCalls, 0, `${label}: 0 embedding utility calls`);
+          assert.strictEqual(embedApiCalls, 0, `${label}: 0 embedding API calls`);
+          assert.strictEqual(searchVectorCalls, 0, `${label}: 0 Qdrant searchVector calls`);
+          assert.strictEqual(qdrantCalls, 0, `${label}: 0 Qdrant calls`);
+          assert.strictEqual(extractorCalls, 0, `${label}: 0 memory extractor calls`);
+          assert.strictEqual(openAiCalls, 0, `${label}: 0 OpenAI calls`);
+          assert.strictEqual(longTermModelReads, 0, `${label}: 0 long-term model reads`);
+        };
+
+        (ChatMemory as any).findOne = async (filter: any) => {
+          chatReads++;
+          convoUserIds.push(filter.userID);
+          return null;
+        };
+        (ChatMemory as any).findOneAndUpdate = async () => {
+          chatWrites++;
+          return { userID: "mock", messages: [] };
+        };
+        (ChatMemory as any).create = async () => {
+          chatWrites++;
+          return null;
+        };
+        (ChatMemory as any).updateOne = async () => {
+          chatWrites++;
+          return null;
+        };
+        (CognitionQueue as any).push = (...items: any[]) => {
+          queuePushes += items.length;
+          return origQueuePush.apply(CognitionQueue, items);
+        };
+        retrieveMemoriesModule.retriveRelatedMemories = async () => {
+          retrievalCalls++;
+          return "";
+        };
+        generateEmbeddingModule.generateEmbedding = async () => {
+          embeddingUtilCalls++;
+          return [];
+        };
+        (genAI.models as any).embedContent = async () => {
+          embedApiCalls++;
+          return { embeddings: undefined };
+        };
+        qdrantModule.searchVector = async () => {
+          searchVectorCalls++;
+          return [];
+        };
+        (qdrant as any).search = async () => {
+          qdrantCalls++;
+          return [];
+        };
+        (qdrant as any).upsert = async () => {
+          qdrantCalls++;
+          return {};
+        };
+        (qdrant as any).delete = async () => {
+          qdrantCalls++;
+          return {};
+        };
+        memoryExtractorsModule.extractEpisodicMemory = async () => {
+          extractorCalls++;
+          return undefined;
+        };
+        memoryExtractorsModule.extractSemanticMemory = async () => {
+          extractorCalls++;
+          return undefined;
+        };
+        memoryExtractorsModule.extractRelationshipMemory = async () => {
+          extractorCalls++;
+          return undefined;
+        };
+        memoryExtractorsModule.extractReflectionMemory = async () => {
+          extractorCalls++;
+          return undefined;
+        };
+        (openai.responses as any).parse = async () => {
+          openAiCalls++;
+          return { status: "completed", output_parsed: null };
+        };
+        (EpisodicMemoryModel as any).find = () => {
+          longTermModelReads++;
+          return { lean: async () => [] };
+        };
+        (SemanticMemoryModel as any).find = () => {
+          longTermModelReads++;
+          return { lean: async () => [] };
+        };
+        (RelationshipStateModel as any).findOne = () => {
+          longTermModelReads++;
+          return { lean: async () => null };
+        };
+        (ReflectiveMemoryModel as any).find = () => {
+          longTermModelReads++;
+          return { sort: () => ({ limit: () => ({ lean: async () => [] }) }) };
+        };
+
+        let geminiMode: "normal" | "throw" | "empty" = "normal";
+        (genAI.models as any).generateContent = async (req: any) => {
+          geminiCalls++;
+          const promptText = String(req?.contents?.[0]?.parts?.[0]?.text ?? "");
+          capturedTranslationPrompts.push(promptText);
+
+          if (geminiMode === "throw") {
+            throw new Error("Simulated Gemini network error");
+          }
+          if (geminiMode === "empty") {
+            return { text: "" };
+          }
+          if (promptText.includes("ISO 639-1: id") && promptText.includes("welcome to our server")) {
+            return { text: "Halo semuanya, selamat datang di server kami!" };
+          }
+          if (promptText.includes("ISO 639-1: id")) {
+            return { text: "Halo semuanya!" };
+          }
+          if (promptText.includes("ISO 639-1: ja") && promptText.includes("Good morning!")) {
+            return { text: "おはようございます！" };
+          }
+          if (promptText.includes("ISO 639-1: ja")) {
+            return { text: "みなさん、こんにちは！" };
+          }
+          if (promptText.includes("ISO 639-1: hi")) {
+            return { text: "आप कैसे हैं?" };
+          }
+          if (promptText.includes("ISO 639-1: es")) {
+            return { text: "Por favor protege la aldea de los zombis." };
+          }
+          return { text: "Translated text" };
+        };
+
+        (genAI.chats as any).create = () => ({
+          sendMessage: async (payload: any) => {
+            const text = String(payload?.message ?? "");
+            return { text: `Seraphina reply: ${text.split("\n").pop()}` };
+          },
+        });
+
+        // Cases 1, 2, 3, 4, 5, 10, 14 + production failing example & success criterion
+        const validWebhookCases = [
+          {
+            id: "1312345678902000001",
+            content: 'tl! id "Hello everyone!"',
+            expectedCode: "ISO 639-1: id",
+            expectedReply: "Halo semuanya!",
+          },
+          {
+            id: "1312345678902000002",
+            content: 'tl! id "Hello everyone, welcome to our server!"',
+            expectedCode: "ISO 639-1: id",
+            expectedReply: "Halo semuanya, selamat datang di server kami!",
+          },
+          {
+            id: "1312345678902000003",
+            content: 'tl! ja "Good morning!"',
+            expectedCode: "ISO 639-1: ja",
+            expectedReply: "おはようございます！",
+          },
+          {
+            id: "1312345678902000004",
+            content: 'tl! ja "Hello everyone!"',
+            expectedCode: "ISO 639-1: ja",
+            expectedReply: "みなさん、こんにちは！",
+          },
+          {
+            id: "1312345678902000005",
+            content: 'tl! hi "How are you?"',
+            expectedCode: "ISO 639-1: hi",
+            expectedReply: "आप कैसे हैं?",
+          },
+          {
+            id: "1312345678902000006",
+            content: "tl! es Please protect the village from zombies.",
+            expectedCode: "ISO 639-1: es",
+            expectedReply: "Por favor protege la aldea de los zombis.",
+          },
+          {
+            id: "1312345678902000007",
+            content: 'TL! Id "Hello everyone!"',
+            expectedCode: "ISO 639-1: id",
+            expectedReply: "Halo semuanya!",
+          },
+        ];
+
+        for (const tc of validWebhookCases) {
+          resetIsolationCounters();
+          const sentBefore = sentPayloads.length;
+          const callsBefore = geminiCalls;
+          const msg = buildRealWebhookOrHumanMessage({
+            id: tc.id,
+            username: "Mingyue",
+            authorBot: true,
+            webhookId: WEBHOOK_ID,
+            content: tc.content,
+          });
+          assert.strictEqual(msg.author.bot, true);
+          assert.strictEqual(msg.webhookId, WEBHOOK_ID);
+          assert.strictEqual(msg.author.username, "Mingyue");
+
+          await dispatchViaEventHandler(msg);
+
+          assert.strictEqual(geminiCalls, callsBefore + 1, `Expected 1 Gemini call for: ${tc.content}`);
+          assert.ok(
+            capturedTranslationPrompts[capturedTranslationPrompts.length - 1].includes(tc.expectedCode),
+            `Expected language code ${tc.expectedCode} in prompt for: ${tc.content}`
+          );
+          assert.strictEqual(sentPayloads.length, sentBefore + 1, `Expected 1 sent reply for: ${tc.content}`);
+          assert.strictEqual(sentPayloads[sentPayloads.length - 1].channelId, MC_CHANNEL_ID);
+          assert.strictEqual(sentPayloads[sentPayloads.length - 1].payload.content, tc.expectedReply);
+          assert.deepStrictEqual(sentPayloads[sentPayloads.length - 1].payload.allowedMentions, {
+            parse: [],
+          });
+          assertZeroMemoryIsolation(`Valid webhook translation (${tc.content})`);
+        }
+
+        // Cases 6, 7, 8, 9: Missing language code, invalid language code, empty quoted text, malformed quotes
+        const invalidSyntaxCases = [
+          { id: "1312345678902000010", content: "tl!" },
+          { id: "1312345678902000011", content: 'tl! "Hello everyone!"' },
+          { id: "1312345678902000012", content: 'tl! zz "Hello everyone!"' },
+          { id: "1312345678902000013", content: 'tl! eng "Hello everyone!"' },
+          { id: "1312345678902000014", content: 'tl! id ""' },
+          { id: "1312345678902000015", content: 'tl! id "   "' },
+          { id: "1312345678902000016", content: 'tl! id "Hello everyone!' },
+          { id: "1312345678902000017", content: 'tl! id "Hello" trailing' },
+          { id: "1312345678902000018", content: 'tl! id Hello everyone!"' },
+        ];
+
+        for (const ic of invalidSyntaxCases) {
+          resetIsolationCounters();
+          const sentBefore = sentPayloads.length;
+          const callsBefore = geminiCalls;
+          await dispatchViaEventHandler(
+            buildRealWebhookOrHumanMessage({
+              id: ic.id,
+              username: "Mingyue",
+              authorBot: true,
+              webhookId: WEBHOOK_ID,
+              content: ic.content,
+            })
+          );
+          assert.strictEqual(geminiCalls, callsBefore, `Invalid syntax must not call Gemini: ${ic.content}`);
+          assert.strictEqual(sentPayloads.length, sentBefore + 1, `Usage reply expected for: ${ic.content}`);
+          assert.strictEqual(
+            sentPayloads[sentPayloads.length - 1].payload.content,
+            TRANSLATION_USAGE_MESSAGE
+          );
+          assertZeroMemoryIsolation(`Invalid syntax (${ic.content})`);
+        }
+
+        // Cases 11, 12, 13: Wrong webhook ID, wrong channel, wrong guild rejected
+        {
+          resetIsolationCounters();
+          const sentBefore = sentPayloads.length;
+          const callsBefore = geminiCalls;
+
+          // Wrong webhook ID
+          await dispatchViaEventHandler(
+            buildRealWebhookOrHumanMessage({
+              id: "1312345678902000020",
+              webhookId: OTHER_WEBHOOK_ID,
+              authorId: OTHER_WEBHOOK_ID,
+              authorBot: true,
+              username: "Mingyue",
+              content: 'tl! ja "Hello everyone!"',
+            })
+          );
+          // Wrong channel
+          await dispatchViaEventHandler(
+            buildRealWebhookOrHumanMessage({
+              id: "1312345678902000021",
+              channelId: OTHER_CHANNEL_ID,
+              webhookId: WEBHOOK_ID,
+              authorBot: true,
+              username: "Mingyue",
+              content: 'tl! ja "Hello everyone!"',
+            })
+          );
+          // Wrong guild
+          await dispatchViaEventHandler(
+            buildRealWebhookOrHumanMessage({
+              id: "1312345678902000022",
+              guildId: WRONG_GUILD_ID,
+              channelId: MC_CHANNEL_ID,
+              webhookId: WEBHOOK_ID,
+              authorBot: true,
+              username: "Mingyue",
+              content: 'tl! ja "Hello everyone!"',
+            })
+          );
+
+          assert.strictEqual(geminiCalls, callsBefore, "Rejected webhook/channel/guild must not call Gemini");
+          assert.strictEqual(sentPayloads.length, sentBefore, "Rejected webhook/channel/guild must not send");
+          assertZeroMemoryIsolation("Rejected webhook/channel/guild");
+        }
+
+        // Case 15: Gemini failure and empty response produce controlled error handling, no unhandled rejection
+        {
+          resetIsolationCounters();
+          geminiMode = "throw";
+          const sentBefore = sentPayloads.length;
+          const callsBefore = geminiCalls;
+          await dispatchViaEventHandler(
+            buildRealWebhookOrHumanMessage({
+              id: "1312345678902000030",
+              username: "Mingyue",
+              authorBot: true,
+              webhookId: WEBHOOK_ID,
+              content: 'tl! id "Hello everyone, welcome to our server!"',
+            })
+          );
+          assert.strictEqual(geminiCalls, callsBefore + 1);
+          assert.strictEqual(sentPayloads.length, sentBefore + 1);
+          assert.strictEqual(
+            sentPayloads[sentPayloads.length - 1].payload.content,
+            TRANSLATION_FAILURE_MESSAGE
+          );
+          assert.strictEqual(unhandledRejections.length, 0, "Gemini failure must not produce unhandled rejection");
+          assertZeroMemoryIsolation("Gemini throw fallback");
+
+          resetIsolationCounters();
+          geminiMode = "empty";
+          await dispatchViaEventHandler(
+            buildRealWebhookOrHumanMessage({
+              id: "1312345678902000031",
+              username: "Mingyue",
+              authorBot: true,
+              webhookId: WEBHOOK_ID,
+              content: 'tl! id "Hello everyone!"',
+            })
+          );
+          assert.strictEqual(
+            sentPayloads[sentPayloads.length - 1].payload.content,
+            TRANSLATION_FAILURE_MESSAGE
+          );
+          assert.strictEqual(unhandledRejections.length, 0);
+          assertZeroMemoryIsolation("Gemini empty response fallback");
+          geminiMode = "normal";
+        }
+
+        // Case 16: Normal Discord human s! behavior remains unchanged through real eventHandler
+        {
+          resetIsolationCounters();
+          convoUserIds.length = 0;
+          const sentBefore = sentPayloads.length;
+          const humanMsg = buildRealWebhookOrHumanMessage({
+            id: "1312345678902000040",
+            webhookId: null,
+            authorId: HUMAN_USER_ID,
+            authorBot: false,
+            username: "DiscordHuman",
+            content: "s! Tell me a story about Skyhaven.",
+          });
+          await dispatchViaEventHandler(humanMsg);
+          assert.strictEqual(sentPayloads.length, sentBefore + 1);
+          assert.strictEqual(chatReads, 1, "Human s! must still read ChatMemory");
+          assert.strictEqual(chatWrites, 1, "Human s! must still write ChatMemory");
+          assert.strictEqual(retrievalCalls, 1, "Human s! must still retrieve long-term memories");
+          assert.strictEqual(queuePushes, 1, "Human s! must still queue CognitionQueue");
+          assert.strictEqual(convoUserIds[0], HUMAN_USER_ID);
+        }
+
+        // Case 17: Minecraft webhook s! behavior remains unchanged through real eventHandler
+        {
+          resetIsolationCounters();
+          convoUserIds.length = 0;
+          const sentBefore = sentPayloads.length;
+          const mcTalkMsg = buildRealWebhookOrHumanMessage({
+            id: "1312345678902000041",
+            webhookId: WEBHOOK_ID,
+            authorBot: true,
+            username: "Mingyue",
+            content: "s! Where can I find emeralds?",
+          });
+          await dispatchViaEventHandler(mcTalkMsg);
+          assert.strictEqual(sentPayloads.length, sentBefore + 1);
+          assert.strictEqual(chatReads, 1, "Minecraft s! uses isolated ChatMemory read");
+          assert.strictEqual(chatWrites, 1, "Minecraft s! uses isolated ChatMemory write");
+          assert.strictEqual(convoUserIds[0], `mc:${GUILD_ID}:name:mingyue`);
+          assert.strictEqual(retrievalCalls, 0, "Minecraft s! bypasses long-term retrieval");
+          assert.strictEqual(queuePushes, 0, "Minecraft s! never queues CognitionQueue");
+        }
+
+        console.log(
+          "✓ Test 4 passed: Realistic discord.js webhook messages through production eventHandler verified for all 17 cases."
+        );
+      } finally {
+        process.off("unhandledRejection", onUnhandledRejection);
+        realClient.destroy();
+      }
+    }
   } finally {
     CognitionQueue.length = 0;
     invalidateGuildConfigCache(GUILD_ID);
+    invalidateGuildConfigCache(WRONG_GUILD_ID);
+    (UserModel as any).findOne = origUserFindOne;
     (genAI.models as any).generateContent = origGenerateContent;
     (genAI.models as any).embedContent = origEmbedContent;
     (genAI.chats as any).create = origChatsCreate;

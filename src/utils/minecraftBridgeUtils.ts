@@ -789,7 +789,7 @@ export const resolveMinecraftDirectMessage = (
 };
 
 export const sanitizeMinecraftDirectReply = (reply: string): string => {
-	return reply.replace(/^(?:s!|t!)\s*/i, "").trim();
+	return reply.replace(/^(?:(?:s!|t!|tl!)\s*)+/i, "").trim();
 };
 
 // ============================================================
