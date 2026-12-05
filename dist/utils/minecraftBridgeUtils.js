@@ -538,7 +538,7 @@ const resolveMinecraftDirectMessage = (message, mcConfig, botUserId, botUsername
 };
 exports.resolveMinecraftDirectMessage = resolveMinecraftDirectMessage;
 const sanitizeMinecraftDirectReply = (reply) => {
-    return reply.replace(/^(?:s!|t!)\s*/i, "").trim();
+    return reply.replace(/^(?:(?:s!|t!|tl!)\s*)+/i, "").trim();
 };
 exports.sanitizeMinecraftDirectReply = sanitizeMinecraftDirectReply;
 // ============================================================
